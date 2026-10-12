@@ -1,0 +1,23 @@
+BasedOnStyle: LLVM
+IndentWidth: 4
+ContinuationIndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 10000
+SortIncludes: Never
+SortUsingDeclarations: Never
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortBlocksOnASingleLine: Empty
+AllowShortLambdasOnASingleLine: Inline
+BreakTemplateDeclarations: No
+BreakBeforeBraces: Attach
+PointerAlignment: Right
+SpaceAfterTemplateKeyword: false
+NamespaceIndentation: None
+FixNamespaceComments: false
+ReflowComments: false
+SpacesInLineCommentPrefix: { Minimum: 0, Maximum: 0 }
+AlignTrailingComments: Never
