@@ -11,3 +11,8 @@ target_include_directories(age_core PUBLIC
 target_include_directories(age_core PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(age_core PUBLIC EIGEN_MPL2_ONLY)
+
+if(MSVC)
+  target_compile_definitions(age_core PUBLIC NOMINMAX _CRT_SECURE_NO_WARNINGS)
+  target_compile_options(age_core PUBLIC /bigobj /utf-8 /Zc:__cplusplus)
+endif()
