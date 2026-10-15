@@ -38,6 +38,15 @@ struct MeshBone {
     Mesh mesh;
 };
 
+//temp anchor idea: just remember nearest bone vertex id
+//todo: probably jumps around a lot on coarse bone meshes
+struct VertexAnchor {
+    Id bone = 0;
+    int vertex = -1;
+};
+
 double enclosedVolume(const Mesh &mesh);
+VertexAnchor attachVertexAnchor(const MeshBone &bone, const Vec3 &point);
+Vec3 evaluateVertexAnchor(const MeshBone &bone, const VertexAnchor &anchor);
 
 }

@@ -3,6 +3,7 @@ project(AGE VERSION 0.1.0 LANGUAGES CXX)
 
 add_library(age_core STATIC
   src/mesh.cpp
+  src/bones.cpp
 )
 target_compile_features(age_core PUBLIC cxx_std_20)
 target_include_directories(age_core PUBLIC
