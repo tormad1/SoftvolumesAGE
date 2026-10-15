@@ -24,18 +24,14 @@ struct ControlPoint {
     bool guide = false;
 };
 
-//keeping dot bones and mesh bones seperate for now (might merge later)
-//called these psuedo-flesh points in early notes
-struct DotBone {
-    Id id = 0;
-    Vec3 position = Vec3::Zero();
-    Id driver = 0;
-};
-
-//closed triangualted bone mesh
-struct MeshBone {
+//unified bone support: either a single dot (1 vertex, no faces) or a closed mesh
+//got tired of duplicating everything for DotBone vs MeshBone
+struct Bone {
     Id id = 0;
     Mesh mesh;
+    Id driver = 0;
+
+    bool isDot() const { return mesh.faces.empty() && mesh.vertices.size() == 1; }
 };
 
 //temp anchor idea: just remember nearest bone vertex id
@@ -46,7 +42,7 @@ struct VertexAnchor {
 };
 
 double enclosedVolume(const Mesh &mesh);
-VertexAnchor attachVertexAnchor(const MeshBone &bone, const Vec3 &point);
-Vec3 evaluateVertexAnchor(const MeshBone &bone, const VertexAnchor &anchor);
+VertexAnchor attachVertexAnchor(const Bone &bone, const Vec3 &point);
+Vec3 evaluateVertexAnchor(const Bone &bone, const VertexAnchor &anchor);
 
 }

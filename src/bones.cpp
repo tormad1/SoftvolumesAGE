@@ -5,10 +5,13 @@
 
 namespace age {
 
-//brute force nearest vertex on a bone mesh
-VertexAnchor attachVertexAnchor(const MeshBone &bone, const Vec3 &point) {
+//brute force nearest vertex on a bone (dot bone always maps to vertex 0)
+VertexAnchor attachVertexAnchor(const Bone &bone, const Vec3 &point) {
     if (bone.mesh.vertices.empty()) {
-        throw std::invalid_argument("MeshBone has no vertices");
+        throw std::invalid_argument("Bone has no vertices");
+    }
+    if (bone.isDot()) {
+        return VertexAnchor{bone.id, 0};
     }
 
     int bestIdx = 0;
@@ -21,11 +24,11 @@ VertexAnchor attachVertexAnchor(const MeshBone &bone, const Vec3 &point) {
         }
     }
 
-    //this snaps straight onto a corner vertex which feels rough on low poly bones
+    //still snaps straight to a corner vertex on low poly bones, see issue #1
     return VertexAnchor{bone.id, bestIdx};
 }
 
-Vec3 evaluateVertexAnchor(const MeshBone &bone, const VertexAnchor &anchor) {
+Vec3 evaluateVertexAnchor(const Bone &bone, const VertexAnchor &anchor) {
     if (anchor.vertex < 0 || anchor.vertex >= static_cast<int>(bone.mesh.vertices.size())) {
         throw std::out_of_range("VertexAnchor index out of range");
     }
