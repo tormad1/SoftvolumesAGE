@@ -34,15 +34,16 @@ struct Bone {
     bool isDot() const { return mesh.faces.empty() && mesh.vertices.size() == 1; }
 };
 
-//temp anchor idea: just remember nearest bone vertex id
-//todo: probably jumps around a lot on coarse bone meshes
-struct VertexAnchor {
+//attachment onto a bone face using barycentric weights (face == -1 for dot bones)
+//https://en.wikipedia.org/wiki/Barycentric_coordinate_system
+struct BoneAnchor {
     Id bone = 0;
-    int vertex = -1;
+    int face = -1;
+    Vec3 barycentric = Vec3(1.0, 0.0, 0.0);
 };
 
 double enclosedVolume(const Mesh &mesh);
-VertexAnchor attachVertexAnchor(const Bone &bone, const Vec3 &point);
-Vec3 evaluateVertexAnchor(const Bone &bone, const VertexAnchor &anchor);
+BoneAnchor attachBoneAnchor(const Bone &bone, const Vec3 &point);
+Vec3 evaluateBoneAnchor(const Bone &bone, const BoneAnchor &anchor);
 
 }
