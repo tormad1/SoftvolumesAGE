@@ -1,5 +1,6 @@
 #include "internal.hpp"
 
+#include <cmath>
 #include <unordered_set>
 
 namespace age {
@@ -8,8 +9,8 @@ namespace age {
 std::vector<Diagnostic> validate(const ReconstructionRequest &request) {
     std::vector<Diagnostic> out;
 
-    if (request.settings.cellSize <= 0.0) {
-        out.push_back({"bad_cell_size", "cellSize must be positive", 0, 0, true});
+    if (!std::isfinite(request.settings.cellSize) || request.settings.cellSize <= 0.0) {
+        out.push_back({"bad_cell_size", "cellSize must be finite and positive", 0, 0, true});
     }
     if (request.settings.maxIterations <= 0) {
         out.push_back({"bad_iterations", "maxIterations must be > 0", 0, 0, true});
@@ -27,8 +28,8 @@ std::vector<Diagnostic> validate(const ReconstructionRequest &request) {
         if (region.bones.empty()) {
             out.push_back({"no_bones", "region needs at least one bone", region.id, 0, true});
         }
-        if (region.targetVolume < 0.0) {
-            out.push_back({"neg_volume", "targetVolume cant be negative", region.id, 0, true});
+        if (!std::isfinite(region.targetVolume) || region.targetVolume < 0.0) {
+            out.push_back({"neg_volume", "targetVolume must be finite and >= 0", region.id, 0, true});
         }
 
         std::unordered_set<Id> seenBones;
@@ -39,6 +40,12 @@ std::vector<Diagnostic> validate(const ReconstructionRequest &request) {
             if (bone.mesh.vertices.empty()) {
                 out.push_back({"empty_bone", "bone mesh has no vertices", region.id, bone.id, true});
                 continue;
+            }
+            for (const auto &v : bone.mesh.vertices) {
+                if (!v.allFinite()) {
+                    out.push_back({"non_finite_bone", "bone has nan or inf vertex", region.id, bone.id, true});
+                    break;
+                }
             }
             if (!bone.isDot()) {
                 if (bone.mesh.faces.empty()) {
@@ -59,8 +66,11 @@ std::vector<Diagnostic> validate(const ReconstructionRequest &request) {
             if (!seenPoints.insert(pt.id).second) {
                 out.push_back({"dup_point", "duplicate control point id", region.id, pt.id, true});
             }
-            if (pt.tightness < 0.0 || pt.tightness > 1.0) {
-                out.push_back({"bad_tightness", "tightness must be in [0, 1]", region.id, pt.id, true});
+            if (!pt.position.allFinite()) {
+                out.push_back({"non_finite_point", "control point position has nan or inf", region.id, pt.id, true});
+            }
+            if (!std::isfinite(pt.tightness) || pt.tightness < 0.0 || pt.tightness > 1.0) {
+                out.push_back({"bad_tightness", "tightness must be finite and in [0, 1]", region.id, pt.id, true});
             }
         }
 
