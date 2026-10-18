@@ -2,6 +2,8 @@
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace age {
@@ -42,8 +44,36 @@ struct BoneAnchor {
     Vec3 barycentric = Vec3(1.0, 0.0, 0.0);
 };
 
+//one flesh region around one or more bones
+struct Region {
+    Id id = 0;
+    std::vector<Bone> bones;
+    std::vector<ControlPoint> points;
+    std::vector<std::pair<Id, Id>> guides;
+    double targetVolume = 0.0;
+};
+
+struct SolverSettings {
+    double cellSize = 0.05;
+    int maxIterations = 64;
+};
+
+struct ReconstructionRequest {
+    std::vector<Region> regions;
+    SolverSettings settings;
+};
+
+struct Diagnostic {
+    std::string code;
+    std::string message;
+    Id regionId = 0;
+    Id itemId = 0;
+    bool error = true;
+};
+
 double enclosedVolume(const Mesh &mesh);
 BoneAnchor attachBoneAnchor(const Bone &bone, const Vec3 &point);
 Vec3 evaluateBoneAnchor(const Bone &bone, const BoneAnchor &anchor);
+std::vector<Diagnostic> validate(const ReconstructionRequest &request);
 
 }
