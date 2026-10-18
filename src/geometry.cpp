@@ -1,6 +1,10 @@
 #include "internal.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace age {
@@ -84,4 +88,112 @@ std::vector<Diagnostic> validate(const ReconstructionRequest &request) {
     return out;
 }
 
+namespace detail {
+
+//extract triangle mesh at scalar value == iso using marching tetrahedra (6 tets per cube)
+//https://en.wikipedia.org/wiki/Marching_tetrahedra
+//https://en.wikipedia.org/wiki/Linear_interpolation
+Mesh extract(const Grid &grid, double iso) {
+    Mesh mesh;
+    if (grid.size.minCoeff() < 2 || grid.values.size() < static_cast<size_t>(grid.size.prod())) {
+        return mesh;
+    }
+
+    //cache vertices on shared grid edges so adjacent tets stay stitched
+    std::unordered_map<std::uint64_t, int> edgeVerts;
+    auto edgeVertex = [&](int i0, int i1, const Vec3 &p0, const Vec3 &p1, double v0, double v1) -> int {
+        const std::uint64_t a = static_cast<std::uint64_t>(std::min(i0, i1));
+        const std::uint64_t b = static_cast<std::uint64_t>(std::max(i0, i1));
+        const std::uint64_t key = (a << 32) | b;
+        auto it = edgeVerts.find(key);
+        if (it != edgeVerts.end()) return it->second;
+
+        const double denom = v1 - v0;
+        const double t = std::abs(denom) > 1e-14 ? std::clamp((iso - v0) / denom, 0.0, 1.0) : 0.5;
+        const int idx = static_cast<int>(mesh.vertices.size());
+        mesh.vertices.push_back(p0 + t * (p1 - p0));
+        edgeVerts.emplace(key, idx);
+        return idx;
+    };
+
+    auto emitTri = [&](int a, int b, int c, const Vec3 &outHint) {
+        if (a == b || b == c || c == a) return;
+        const Vec3 n = (mesh.vertices[b] - mesh.vertices[a]).cross(mesh.vertices[c] - mesh.vertices[a]);
+        if (n.dot(outHint) < 0.0) std::swap(b, c);
+        mesh.faces.emplace_back(a, b, c);
+    };
+
+    //6 kuhn tetrahedra sharing the (0,0,0)-(1,1,1) cube diagonal
+    static constexpr int tets[6][4] = {
+        {0, 1, 3, 7},
+        {0, 1, 5, 7},
+        {0, 2, 3, 7},
+        {0, 2, 6, 7},
+        {0, 4, 5, 7},
+        {0, 4, 6, 7},
+    };
+
+    for (int z = 0; z + 1 < grid.size.z(); ++z) {
+        for (int y = 0; y + 1 < grid.size.y(); ++y) {
+            for (int x = 0; x + 1 < grid.size.x(); ++x) {
+                std::array<int, 8> ci;
+                std::array<Vec3, 8> cp;
+                std::array<double, 8> cv;
+                for (int c = 0; c < 8; ++c) {
+                    const int dx = c & 1;
+                    const int dy = (c >> 1) & 1;
+                    const int dz = (c >> 2) & 1;
+                    ci[c] = grid.index(x + dx, y + dy, z + dz);
+                    cp[c] = grid.point(x + dx, y + dy, z + dz);
+                    cv[c] = grid.values[ci[c]];
+                }
+
+                for (const auto &tet : tets) {
+                    int inIdx[4], outIdx[4];
+                    int nIn = 0, nOut = 0;
+                    for (int k = 0; k < 4; ++k) {
+                        const int c = tet[k];
+                        if (cv[c] < iso) inIdx[nIn++] = c;
+                        else outIdx[nOut++] = c;
+                    }
+                    if (nIn == 0 || nIn == 4) continue;
+
+                    auto makeV = [&](int cIn, int cOut) {
+                        return edgeVertex(ci[cIn], ci[cOut], cp[cIn], cp[cOut], cv[cIn], cv[cOut]);
+                    };
+
+                    if (nIn == 1) {
+                        const int i0 = inIdx[0];
+                        const int v0 = makeV(i0, outIdx[0]);
+                        const int v1 = makeV(i0, outIdx[1]);
+                        const int v2 = makeV(i0, outIdx[2]);
+                        const Vec3 outHint = (cp[outIdx[0]] + cp[outIdx[1]] + cp[outIdx[2]]) / 3.0 - cp[i0];
+                        emitTri(v0, v1, v2, outHint);
+                    } else if (nIn == 3) {
+                        const int o0 = outIdx[0];
+                        const int v0 = makeV(inIdx[0], o0);
+                        const int v1 = makeV(inIdx[1], o0);
+                        const int v2 = makeV(inIdx[2], o0);
+                        const Vec3 outHint = cp[o0] - (cp[inIdx[0]] + cp[inIdx[1]] + cp[inIdx[2]]) / 3.0;
+                        emitTri(v0, v1, v2, outHint);
+                    } else {
+                        //2 inside, 2 outside -> split quad into 2 tris
+                        const int v00 = makeV(inIdx[0], outIdx[0]);
+                        const int v01 = makeV(inIdx[0], outIdx[1]);
+                        const int v11 = makeV(inIdx[1], outIdx[1]);
+                        const int v10 = makeV(inIdx[1], outIdx[0]);
+                        const Vec3 outHint = (cp[outIdx[0]] + cp[outIdx[1]]) - (cp[inIdx[0]] + cp[inIdx[1]]);
+                        emitTri(v00, v01, v11, outHint);
+                        emitTri(v00, v11, v10, outHint);
+                    }
+                }
+            }
+        }
+    }
+
+    computeNormals(mesh);
+    return mesh;
+}
+
+}
 }

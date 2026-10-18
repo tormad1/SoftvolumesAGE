@@ -1,5 +1,6 @@
 #include "internal.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 
@@ -63,4 +64,59 @@ Vec3 evaluateBoneAnchor(const Bone &bone, const BoneAnchor &anchor) {
            anchor.barycentric[2] * bone.mesh.vertices[f[2]];
 }
 
+namespace detail {
+
+//6-connected flood fill from outside corners so trapped positive cavities get filled in
+//https://en.wikipedia.org/wiki/Flood_fill
+void fillInterior(Grid &grid) {
+    if (grid.values.empty() || grid.size.minCoeff() <= 0) return;
+
+    const int nx = grid.size.x();
+    const int ny = grid.size.y();
+    const int nz = grid.size.z();
+    const int plane = nx * ny;
+    std::vector<unsigned char> outside(grid.values.size(), 0);
+    std::vector<int> stack;
+
+    auto push = [&](int idx) {
+        if (!outside[idx] && grid.values[idx] >= 0.0) {
+            outside[idx] = 1;
+            stack.push_back(idx);
+        }
+    };
+
+    //seed from outer shell of grid
+    for (int z = 0; z < nz; ++z) {
+        for (int y = 0; y < ny; ++y) {
+            for (int x = 0; x < nx; ++x) {
+                if (x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1) {
+                    push(grid.index(x, y, z));
+                }
+            }
+        }
+    }
+
+    while (!stack.empty()) {
+        const int idx = stack.back();
+        stack.pop_back();
+        const int x = idx % nx;
+        const int y = (idx / nx) % ny;
+        const int z = idx / plane;
+        if (x > 0) push(idx - 1);
+        if (x + 1 < nx) push(idx + 1);
+        if (y > 0) push(idx - nx);
+        if (y + 1 < ny) push(idx + nx);
+        if (z > 0) push(idx - plane);
+        if (z + 1 < nz) push(idx + plane);
+    }
+
+    //anything >= 0 that wasnt reached from the border is an interior pocket
+    for (size_t i = 0; i < grid.values.size(); ++i) {
+        if (!outside[i] && grid.values[i] >= 0.0) {
+            grid.values[i] = -std::max(grid.values[i], 1e-6);
+        }
+    }
+}
+
+}
 }
