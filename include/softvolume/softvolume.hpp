@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-namespace age {
+namespace softvolume {
 
 using Vec3 = Eigen::Vector3d;
 using Face = Eigen::Vector3i;

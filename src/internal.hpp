@@ -1,8 +1,8 @@
 #pragma once
 
-#include "age/age.hpp"
+#include "softvolume/softvolume.hpp"
 
-namespace age::detail {
+namespace softvolume::detail {
 
 struct Grid {
     Vec3 origin = Vec3::Zero();

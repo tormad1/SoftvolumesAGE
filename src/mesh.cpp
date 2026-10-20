@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace age {
+namespace softvolume {
 
 //signed tet volume sum around origin (3d version of shoelace formula, assumes closed outward mesh)
 //https://en.wikipedia.org/wiki/Shoelace_formula

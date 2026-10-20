@@ -4,7 +4,7 @@
 #include <limits>
 #include <stdexcept>
 
-namespace age {
+namespace softvolume {
 
 //project point onto nearest triangle on a bone mesh (still linear scan for now)
 BoneAnchor attachBoneAnchor(const Bone &bone, const Vec3 &point) {

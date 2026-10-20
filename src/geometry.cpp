@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace age {
+namespace softvolume {
 
 //basic sanity checks on a request before trying to build anything
 std::vector<Diagnostic> validate(const ReconstructionRequest &request) {
