@@ -5,6 +5,7 @@ add_library(softvolume_core STATIC
   src/mesh.cpp
   src/bones.cpp
   src/geometry.cpp
+  src/reconstruct.cpp
 )
 target_compile_features(softvolume_core PUBLIC cxx_std_20)
 target_include_directories(softvolume_core PUBLIC

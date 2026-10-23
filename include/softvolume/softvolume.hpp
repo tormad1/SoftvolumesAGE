@@ -71,9 +71,23 @@ struct Diagnostic {
     bool error = true;
 };
 
+struct RegionResult {
+    Id id = 0;
+    Mesh mesh;
+    double volume = 0.0;
+};
+
+struct ReconstructionResult {
+    std::vector<RegionResult> regions;
+    Mesh exterior;
+    std::vector<Diagnostic> diagnostics;
+    bool ok() const;
+};
+
 double enclosedVolume(const Mesh &mesh);
 BoneAnchor attachBoneAnchor(const Bone &bone, const Vec3 &point);
 Vec3 evaluateBoneAnchor(const Bone &bone, const BoneAnchor &anchor);
 std::vector<Diagnostic> validate(const ReconstructionRequest &request);
+ReconstructionResult reconstruct(const ReconstructionRequest &request);
 
 }
