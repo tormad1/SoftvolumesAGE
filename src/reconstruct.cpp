@@ -20,7 +20,8 @@ namespace {
 //https://en.wikipedia.org/wiki/Metaballs
 double smin(double a, double b, double k) {
     if (k <= 0.0) return std::min(a, b);
-    double h = 0.5 + 0.5 * (b - a) / k;
+    //oops forgot clamp before so h blew up when |a-b| > k
+    double h = std::clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
     return b * (1.0 - h) + a * h - k * h * (1.0 - h);
 }
 
@@ -52,7 +53,7 @@ detail::Grid buildBlobGrid(const Region &reg, double cs, double padRad, double b
     }
     for (const auto &pt : reg.points) grow(pt.position);
 
-    double pad = padRad + cs * 2.0;
+    double pad = padRad + blendK + cs * 3.0;
     lo.array() -= pad;
     hi.array() += pad;
 
@@ -81,7 +82,36 @@ detail::Grid buildBlobGrid(const Region &reg, double cs, double padRad, double b
             }
         }
     }
+    detail::fillInterior(g);
     return g;
+}
+
+//bisect iso level on the sdf grid until enclosedVolume is near targetVol
+//https://en.wikipedia.org/wiki/Bisection_method
+Mesh fitIsoByVolume(const detail::Grid &g, double targetVol, int iters) {
+    if (targetVol <= 0.0) return detail::extract(g, 0.0);
+    double lo = -0.5;
+    double hi = 0.5;
+    Mesh best = detail::extract(g, 0.0);
+    double curVol = enclosedVolume(best);
+
+    //push bracket out if target is way bigger or smaller
+    for (int step = 0; step < 8 && enclosedVolume(detail::extract(g, hi)) < targetVol; ++step) hi *= 2.0;
+    for (int step = 0; step < 8 && enclosedVolume(detail::extract(g, lo)) > targetVol; ++step) lo *= 2.0;
+
+    const int nSteps = std::min(iters, 20);
+    for (int k = 0; k < nSteps; ++k) {
+        double mid = 0.5 * (lo + hi);
+        Mesh m = detail::extract(g, mid);
+        double vol = enclosedVolume(m);
+        if (std::abs(vol - targetVol) < std::abs(curVol - targetVol)) {
+            curVol = vol;
+            best = std::move(m);
+        }
+        if (vol < targetVol) lo = mid;
+        else hi = mid;
+    }
+    return best;
 }
 
 }
@@ -91,14 +121,15 @@ ReconstructionResult reconstruct(const ReconstructionRequest &request) {
     res.diagnostics = validate(request);
     if (!res.ok()) return res;
 
-    //first hacky attempt: smooth-min metaball sdf + marching tets
-    //spoiler: this puffs out both sides of the bone and ignores tightness completely
+    //second try: bisect the sdf iso value to match targetVolume
+    //hits volume ok-ish now but STILL inflates the wrong side of the bone + ignores tightness (#2)
+    //also buildBlobGrid is painfully slow on any real mesh bone because of roughBoneDist (#3)
     const double cs = request.settings.cellSize;
     for (const auto &reg : request.regions) {
         double rad = std::max(cs * 2.0, 0.08);
         double k = rad * 0.75;
         detail::Grid g = buildBlobGrid(reg, cs, rad, k);
-        Mesh m = detail::extract(g, 0.0);
+        Mesh m = fitIsoByVolume(g, reg.targetVolume, request.settings.maxIterations);
 
         RegionResult rr;
         rr.id = reg.id;
