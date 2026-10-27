@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "triangle_projection.hpp"
 
 #include <algorithm>
 #include <limits>
