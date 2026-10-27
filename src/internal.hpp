@@ -1,8 +1,14 @@
 #pragma once
 
 #include "softvolume/softvolume.hpp"
+#include <string>
 
 namespace softvolume::detail {
+
+struct MeshCheck {
+    bool ok = true;
+    std::string why;
+};
 
 struct Grid {
     Vec3 origin = Vec3::Zero();
@@ -19,6 +25,9 @@ void computeNormals(Mesh &mesh);
 
 //barycentric weights (u,v,w) of the closest point on triangle (a,b,c) to p
 Vec3 closestBarycentric(const Vec3 &p, const Vec3 &a, const Vec3 &b, const Vec3 &c);
+
+//check closed 2-manifold + consistent winding (no self-intersection check yet)
+MeshCheck checkMesh(const Mesh &m);
 
 //flood fill from outer boundary so sealed air pockets inside become negative too
 void fillInterior(Grid &grid);

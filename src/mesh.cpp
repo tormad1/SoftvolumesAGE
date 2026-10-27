@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <unordered_map>
 
 namespace softvolume {
 
@@ -113,6 +115,49 @@ Vec3 closestBarycentric(const Vec3 &p, const Vec3 &a, const Vec3 &b, const Vec3 
     const double v = vb * inv;
     const double w = vc * inv;
     return Vec3(1.0 - v - w, v, w);
+}
+
+//basic watertight manifold + winding check via directed half-edge counts
+//https://en.wikipedia.org/wiki/Manifold
+//https://en.wikipedia.org/wiki/Doubly_connected_edge_list
+//todo: doesnt check if non-adjacent tris cross through eachother (#4)
+MeshCheck checkMesh(const Mesh &m) {
+    if (m.vertices.empty() || m.faces.empty()) return {false, "empty mesh"};
+    const int nv = static_cast<int>(m.vertices.size());
+    for (const auto &v : m.vertices) {
+        if (!v.allFinite()) return {false, "nan/inf vertex"};
+    }
+
+    struct EdgeCnt {
+        int fwd = 0;
+        int rev = 0;
+    };
+    std::unordered_map<std::uint64_t, EdgeCnt> edges;
+    edges.reserve(m.faces.size() * 2);
+
+    for (const auto &f : m.faces) {
+        if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= nv || f[1] >= nv || f[2] >= nv) return {false, "face idx out of bounds"};
+        for (int k = 0; k < 3; ++k) {
+            int u = f[k];
+            int v = f[(k + 1) % 3];
+            int lo = std::min(u, v);
+            int hi = std::max(u, v);
+            std::uint64_t key = (static_cast<std::uint64_t>(lo) << 32) | static_cast<std::uint64_t>(hi);
+            auto &cnt = edges[key];
+            if (u < v) cnt.fwd++;
+            else cnt.rev++;
+        }
+    }
+
+    for (const auto &kv : edges) {
+        int tot = kv.second.fwd + kv.second.rev;
+        if (tot == 1) return {false, "open boundary edge (mesh not closed)"};
+        if (tot > 2) return {false, "non-manifold edge shared by >2 tris"};
+        if (kv.second.fwd != 1 || kv.second.rev != 1) return {false, "flipped winding on shared edge"};
+    }
+
+    if (enclosedVolume(m) < 0.0) return {false, "mesh is inside out"};
+    return {true, ""};
 }
 
 }
