@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <numeric>
 #include <unordered_map>
 
 namespace softvolume {
@@ -111,6 +113,158 @@ MeshCheck checkMesh(const Mesh &m) {
     if (enclosedVolume(m) <= 0.0) return {false, "mesh is inside out or zero vol"};
     return {true, ""};
 }
+
+namespace {
+
+using Box = Eigen::AlignedBox3d;
+
+//squared dist from point p to an axis aligned box (0 if inside)
+//https://en.wikipedia.org/wiki/Minimum_bounding_box
+double boxDist2(const Box &b, const Vec3 &p) {
+    Vec3 clamped = p.cwiseMax(b.min()).cwiseMin(b.max());
+    return (p - clamped).squaredNorm();
+}
+
+}
+
+//median-split bounding volume hierarchy for fast triangle queries
+//https://en.wikipedia.org/wiki/Bounding_volume_hierarchy
+struct SurfaceIndex::Data {
+    static constexpr int leafCap = 8;
+
+    struct Node {
+        Box box;
+        int start = 0;
+        int end = 0;
+        int left = -1;
+        int right = -1;
+        bool isLeaf() const { return left < 0; }
+    };
+
+    const Mesh *src = nullptr;
+    Mesh copy; //keep a copy so temp meshes dont dangle
+    std::vector<int> order;
+    std::vector<Box> triBoxes;
+    std::vector<Vec3> triCenters;
+    std::vector<Node> nodes;
+
+    int buildNode(int lo, int hi) {
+        int id = static_cast<int>(nodes.size());
+        nodes.emplace_back();
+
+        Box bounds;
+        Box cenBox;
+        for (int i = lo; i < hi; ++i) {
+            int fIdx = order[i];
+            bounds.extend(triBoxes[fIdx]);
+            cenBox.extend(triCenters[fIdx]);
+        }
+
+        nodes[id].box = bounds;
+        nodes[id].start = lo;
+        nodes[id].end = hi;
+
+        int cnt = hi - lo;
+        if (cnt <= leafCap) return id;
+
+        //split longest centroid axis at median
+        Vec3 ext = cenBox.sizes();
+        int ax = 0;
+        if (ext.y() > ext.x()) ax = 1;
+        if (ext.z() > ext.y()) ax = 2;
+        if (ext[ax] <= 1e-14) return id;
+
+        int mid = lo + cnt / 2;
+        std::nth_element(order.begin() + lo, order.begin() + mid, order.begin() + hi, [&](int a, int b) { return triCenters[a][ax] < triCenters[b][ax]; });
+
+        int l = buildNode(lo, mid);
+        int r = buildNode(mid, hi);
+        nodes[id].left = l;
+        nodes[id].right = r;
+        return id;
+    }
+};
+
+SurfaceIndex::SurfaceIndex(const Mesh &m) {
+    if (m.vertices.empty() || m.faces.empty()) return;
+    auto d = std::make_shared<Data>();
+    d->copy = m;
+    d->src = &d->copy;
+
+    const int nf = static_cast<int>(m.faces.size());
+    const int nv = static_cast<int>(m.vertices.size());
+    d->triBoxes.resize(nf);
+    d->triCenters.resize(nf, Vec3::Zero());
+    d->order.reserve(nf);
+
+    for (int i = 0; i < nf; ++i) {
+        const Face &f = m.faces[i];
+        if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= nv || f[1] >= nv || f[2] >= nv) continue;
+        Box tb;
+        tb.extend(m.vertices[f[0]]);
+        tb.extend(m.vertices[f[1]]);
+        tb.extend(m.vertices[f[2]]);
+        d->triBoxes[i] = tb;
+        d->triCenters[i] = (m.vertices[f[0]] + m.vertices[f[1]] + m.vertices[f[2]]) / 3.0;
+        d->order.push_back(i);
+    }
+
+    if (!d->order.empty()) {
+        d->nodes.reserve(d->order.size() * 2);
+        d->buildNode(0, static_cast<int>(d->order.size()));
+        impl = std::move(d);
+    }
+}
+
+bool SurfaceIndex::empty() const { return !impl || impl->nodes.empty(); }
+
+ClosestHit SurfaceIndex::query(const Vec3 &p) const {
+    ClosestHit hit;
+    if (empty()) {
+        hit.dist = std::numeric_limits<double>::infinity();
+        return hit;
+    }
+
+    const Mesh &m = *impl->src;
+    double bestD2 = std::numeric_limits<double>::infinity();
+    std::vector<int> stk;
+    stk.reserve(64);
+    stk.push_back(0);
+
+    while (!stk.empty()) {
+        int ni = stk.back();
+        stk.pop_back();
+        const auto &nd = impl->nodes[ni];
+        if (boxDist2(nd.box, p) >= bestD2) continue;
+
+        if (nd.isLeaf()) {
+            for (int i = nd.start; i < nd.end; ++i) {
+                int fi = impl->order[i];
+                const Face &f = m.faces[fi];
+                const Vec3 &a = m.vertices[f[0]];
+                const Vec3 &b = m.vertices[f[1]];
+                const Vec3 &c = m.vertices[f[2]];
+                Vec3 w = closestBarycentric(p, a, b, c);
+                Vec3 q = w[0] * a + w[1] * b + w[2] * c;
+                double d2 = (p - q).squaredNorm();
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    hit.face = fi;
+                    hit.bary = w;
+                    hit.pt = q;
+                }
+            }
+        } else {
+            stk.push_back(nd.left);
+            stk.push_back(nd.right);
+        }
+    }
+
+    hit.dist = std::sqrt(bestD2);
+    return hit;
+}
+
+double SurfaceIndex::unsignedDistance(const Vec3 &p) const { return query(p).dist; }
 
 }
 }

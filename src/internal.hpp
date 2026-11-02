@@ -1,6 +1,7 @@
 #pragma once
 
 #include "softvolume/softvolume.hpp"
+#include <memory>
 #include <string>
 
 namespace softvolume::detail {
@@ -8,6 +9,28 @@ namespace softvolume::detail {
 struct MeshCheck {
     bool ok = true;
     std::string why;
+};
+
+struct ClosestHit {
+    int face = -1;
+    Vec3 bary = Vec3(1.0, 0.0, 0.0);
+    Vec3 pt = Vec3::Zero();
+    double dist = 0.0;
+};
+
+//bvh over a triangle mesh so we stop doing O(N) scans everywhere
+class SurfaceIndex {
+public:
+    SurfaceIndex() = default;
+    explicit SurfaceIndex(const Mesh &m);
+
+    bool empty() const;
+    ClosestHit query(const Vec3 &p) const;
+    double unsignedDistance(const Vec3 &p) const;
+
+private:
+    struct Data;
+    std::shared_ptr<Data> impl;
 };
 
 struct Grid {
