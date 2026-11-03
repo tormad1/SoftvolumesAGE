@@ -18,6 +18,15 @@ struct ClosestHit {
     double dist = 0.0;
 };
 
+struct ContactHit {
+    int face = -1;
+    Vec3 bary = Vec3(1.0, 0.0, 0.0);
+    Vec3 pt = Vec3::Zero();
+    Vec3 normal = Vec3(0.0, 1.0, 0.0);
+    double signedDist = 0.0;
+    bool inside = false;
+};
+
 //bvh over a triangle mesh so we stop doing O(N) scans everywhere
 class SurfaceIndex {
 public:
@@ -26,6 +35,9 @@ public:
 
     bool empty() const;
     ClosestHit query(const Vec3 &p) const;
+    ContactHit queryContact(const Vec3 &p) const;
+    bool inside(const Vec3 &p) const;
+    bool insideByWinding(const Vec3 &p) const;
     double unsignedDistance(const Vec3 &p) const;
     double signedDistance(const Vec3 &p) const;
 

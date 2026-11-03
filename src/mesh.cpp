@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <unordered_map>
 
@@ -274,15 +275,119 @@ ClosestHit SurfaceIndex::query(const Vec3 &p) const {
 
 double SurfaceIndex::unsignedDistance(const Vec3 &p) const { return query(p).dist; }
 
-//quick signed dist using closest face normal for sign (gonna swap for ray parity next)
+//solid angle winding number for 3d containment (van oosterom + strackee formula)
+//slow O(N) so only meant as fallback when raycast acts weird
+//https://en.wikipedia.org/wiki/Winding_number
+//https://en.wikipedia.org/wiki/Solid_angle#Tetrahedron
+bool SurfaceIndex::insideByWinding(const Vec3 &p) const {
+    if (empty()) return false;
+    const Mesh &m = *impl->src;
+    double wn = 0.0;
+    for (int fi : impl->order) {
+        const Face &f = m.faces[fi];
+        Vec3 a = m.vertices[f[0]] - p;
+        Vec3 b = m.vertices[f[1]] - p;
+        Vec3 c = m.vertices[f[2]] - p;
+        double la = a.norm();
+        double lb = b.norm();
+        double lc = c.norm();
+        if (la <= 1e-14 || lb <= 1e-14 || lc <= 1e-14) return true;
+        double num = a.dot(b.cross(c));
+        double den = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
+        wn += std::atan2(num, den);
+    }
+    return wn > 2.0 * std::numbers::pi;
+}
+
+//+X ray parity test accelerated by bvh using moller-trumbore
+//https://en.wikipedia.org/wiki/Point_in_polygon#Ray_casting_algorithm
+//https://en.wikipedia.org/wiki/M%C3%B6ller%E2%80%93Trumbore_intersection_algorithm
+bool SurfaceIndex::inside(const Vec3 &p) const {
+    if (empty()) return false;
+    if (!impl->nodes[0].box.contains(p)) return false;
+
+    const Mesh &m = *impl->src;
+    const Vec3 dir(1.0, 0.0, 0.0);
+    int hits = 0;
+
+    std::vector<int> stk;
+    stk.reserve(64);
+    stk.push_back(0);
+
+    while (!stk.empty()) {
+        int ni = stk.back();
+        stk.pop_back();
+        const auto &nd = impl->nodes[ni];
+        if (p.x() > nd.box.max().x()) continue;
+        if (p.y() < nd.box.min().y() || p.y() > nd.box.max().y()) continue;
+        if (p.z() < nd.box.min().z() || p.z() > nd.box.max().z()) continue;
+
+        if (nd.isLeaf()) {
+            for (int i = nd.start; i < nd.end; ++i) {
+                const Face &f = m.faces[impl->order[i]];
+                const Vec3 &a = m.vertices[f[0]];
+                const Vec3 &b = m.vertices[f[1]];
+                const Vec3 &c = m.vertices[f[2]];
+                Vec3 e1 = b - a;
+                Vec3 e2 = c - a;
+                Vec3 h = dir.cross(e2);
+                double det = e1.dot(h);
+                if (std::abs(det) < 1e-12) continue;
+
+                double inv = 1.0 / det;
+                Vec3 s = p - a;
+                double u = inv * s.dot(h);
+                if (u < 0.0 || u > 1.0) continue;
+
+                Vec3 q = s.cross(e1);
+                double v = inv * dir.dot(q);
+                if (v < 0.0 || u + v > 1.0) continue;
+
+                double t = inv * e2.dot(q);
+                if (t > 0.0) hits++;
+            }
+        } else {
+            stk.push_back(nd.left);
+            stk.push_back(nd.right);
+        }
+    }
+
+    return (hits & 1) != 0;
+}
+
+ContactHit SurfaceIndex::queryContact(const Vec3 &p) const {
+    ContactHit out;
+    ClosestHit hit = query(p);
+    out.face = hit.face;
+    out.bary = hit.bary;
+    out.pt = hit.pt;
+    if (hit.face < 0) {
+        out.signedDist = hit.dist;
+        return out;
+    }
+
+    out.inside = inside(p);
+    out.signedDist = out.inside ? -hit.dist : hit.dist;
+
+    Vec3 diff = p - hit.pt;
+    double len = diff.norm();
+    if (len > 1e-12) {
+        out.normal = (out.inside ? -1.0 : 1.0) * (diff / len);
+    } else {
+        const Mesh &m = *impl->src;
+        const Face &f = m.faces[hit.face];
+        Vec3 fn = (m.vertices[f[1]] - m.vertices[f[0]]).cross(m.vertices[f[2]] - m.vertices[f[0]]);
+        double fnLen = fn.norm();
+        out.normal = fnLen > 1e-12 ? Vec3(fn / fnLen) : Vec3(0.0, 1.0, 0.0);
+    }
+    return out;
+}
+
+//fixed backwards face-normal sign from last commit by using actual containment now
 double SurfaceIndex::signedDistance(const Vec3 &p) const {
     ClosestHit hit = query(p);
     if (hit.face < 0) return hit.dist;
-    const Mesh &m = *impl->src;
-    const Face &f = m.faces[hit.face];
-    Vec3 fn = (m.vertices[f[1]] - m.vertices[f[0]]).cross(m.vertices[f[2]] - m.vertices[f[0]]);
-    double s = fn.dot(p - hit.pt) > 0.0 ? -1.0 : 1.0;
-    return s * hit.dist;
+    return inside(p) ? -hit.dist : hit.dist;
 }
 
 }
