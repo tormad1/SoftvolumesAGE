@@ -167,11 +167,11 @@ struct SurfaceIndex::Data {
         int cnt = hi - lo;
         if (cnt <= leafCap) return id;
 
-        //split longest centroid axis at median
+        //split longest centroid axis at median (fixed typo where z was only compared to y)
         Vec3 ext = cenBox.sizes();
         int ax = 0;
         if (ext.y() > ext.x()) ax = 1;
-        if (ext.z() > ext.y()) ax = 2;
+        if (ext.z() > ext[ax]) ax = 2;
         if (ext[ax] <= 1e-14) return id;
 
         int mid = lo + cnt / 2;
@@ -255,8 +255,16 @@ ClosestHit SurfaceIndex::query(const Vec3 &p) const {
                 }
             }
         } else {
-            stk.push_back(nd.left);
-            stk.push_back(nd.right);
+            //visit closer child first and skip children already farther than bestD2
+            double lD2 = boxDist2(impl->nodes[nd.left].box, p);
+            double rD2 = boxDist2(impl->nodes[nd.right].box, p);
+            if (lD2 < rD2) {
+                if (rD2 < bestD2) stk.push_back(nd.right);
+                if (lD2 < bestD2) stk.push_back(nd.left);
+            } else {
+                if (lD2 < bestD2) stk.push_back(nd.left);
+                if (rD2 < bestD2) stk.push_back(nd.right);
+            }
         }
     }
 
@@ -265,6 +273,17 @@ ClosestHit SurfaceIndex::query(const Vec3 &p) const {
 }
 
 double SurfaceIndex::unsignedDistance(const Vec3 &p) const { return query(p).dist; }
+
+//quick signed dist using closest face normal for sign (gonna swap for ray parity next)
+double SurfaceIndex::signedDistance(const Vec3 &p) const {
+    ClosestHit hit = query(p);
+    if (hit.face < 0) return hit.dist;
+    const Mesh &m = *impl->src;
+    const Face &f = m.faces[hit.face];
+    Vec3 fn = (m.vertices[f[1]] - m.vertices[f[0]]).cross(m.vertices[f[2]] - m.vertices[f[0]]);
+    double s = fn.dot(p - hit.pt) > 0.0 ? -1.0 : 1.0;
+    return s * hit.dist;
+}
 
 }
 }

@@ -1,5 +1,4 @@
 #include "internal.hpp"
-#include "triangle_projection.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -26,31 +25,17 @@ double smin(double a, double b, double k) {
     return b * (1.0 - h) + a * h - k * h * (1.0 - h);
 }
 
-//super dumb brute force dist to a bone (slow as hell on big bone meshes, fix later)
-//https://en.wikipedia.org/wiki/Signed_distance_function
-double roughBoneDist(const Bone &bn, const Vec3 &p) {
-    if (bn.isDot()) return (p - bn.mesh.vertices[0]).norm();
-    double best = std::numeric_limits<double>::infinity();
-    const int nv = static_cast<int>(bn.mesh.vertices.size());
-    for (const auto &f : bn.mesh.faces) {
-        if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= nv || f[1] >= nv || f[2] >= nv) continue;
-        const Vec3 &a = bn.mesh.vertices[f[0]];
-        const Vec3 &b = bn.mesh.vertices[f[1]];
-        const Vec3 &c = bn.mesh.vertices[f[2]];
-        Vec3 w = detail::closestBarycentric(p, a, b, c);
-        Vec3 q = w[0] * a + w[1] * b + w[2] * c;
-        best = std::min(best, (p - q).squaredNorm());
-    }
-    return best;
-}
-
-//build a quick sdf grid around one region using blended spheres
+//build a quick sdf grid around one region using blended spheres + bvh bone dist
 detail::Grid buildBlobGrid(const Region &reg, double cs, double padRad, double blendK) {
     Vec3 lo(1e30, 1e30, 1e30);
     Vec3 hi(-1e30, -1e30, -1e30);
     auto grow = [&](const Vec3 &v) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); };
+
+    std::vector<detail::SurfaceIndex> boneBvhs;
+    boneBvhs.reserve(reg.bones.size());
     for (const auto &bn : reg.bones) {
         for (const auto &v : bn.mesh.vertices) grow(v);
+        boneBvhs.emplace_back(bn.isDot() ? Mesh{} : bn.mesh);
     }
     for (const auto &pt : reg.points) grow(pt.position);
 
@@ -64,14 +49,14 @@ detail::Grid buildBlobGrid(const Region &reg, double cs, double padRad, double b
     g.size = ((hi - lo) / cs).array().ceil().cast<int>() + 2;
     g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
 
-    //sample sdf at every grid node (yeah this is O(grid * tris), just testing the idea)
     for (int z = 0; z < g.size.z(); ++z) {
         for (int y = 0; y < g.size.y(); ++y) {
             for (int x = 0; x < g.size.x(); ++x) {
                 Vec3 p = g.point(x, y, z);
                 double d = 1e30;
-                for (const auto &bn : reg.bones) {
-                    double bd = roughBoneDist(bn, p) - padRad;
+                for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
+                    const auto &bn = reg.bones[bi];
+                    double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - padRad : boneBvhs[bi].signedDistance(p) - padRad;
                     d = smin(d, bd, blendK);
                 }
                 for (const auto &pt : reg.points) {

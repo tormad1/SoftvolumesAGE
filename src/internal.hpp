@@ -27,6 +27,7 @@ public:
     bool empty() const;
     ClosestHit query(const Vec3 &p) const;
     double unsignedDistance(const Vec3 &p) const;
+    double signedDistance(const Vec3 &p) const;
 
 private:
     struct Data;
