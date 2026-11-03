@@ -70,8 +70,7 @@ void computeNormals(Mesh &mesh) {
 //basic watertight manifold + winding check via directed half-edge counts
 //https://en.wikipedia.org/wiki/Manifold
 //https://en.wikipedia.org/wiki/Doubly_connected_edge_list
-//todo: doesnt check if non-adjacent tris cross through eachother (#4)
-MeshCheck checkMesh(const Mesh &m) {
+static MeshCheck checkTopology(const Mesh &m) {
     if (m.vertices.empty() || m.faces.empty()) return {false, "empty mesh"};
     const int nv = static_cast<int>(m.vertices.size());
     for (const auto &v : m.vertices) {
@@ -140,6 +139,8 @@ bool shareVert(const Face &a, const Face &b) {
 //https://en.wikipedia.org/wiki/Hyperplane_separation_theorem
 bool trisOverlap(const std::array<Vec3, 3> &t0, const std::array<Vec3, 3> &t1) {
     auto sep = [&](const Vec3 &ax) -> bool {
+        //skip near-zero cross axes from parallel edges
+        if (ax.squaredNorm() <= 1e-24) return false;
         double a0 = ax.dot(t0[0]), a1 = ax.dot(t0[1]), a2 = ax.dot(t0[2]);
         double b0 = ax.dot(t1[0]), b1 = ax.dot(t1[1]), b2 = ax.dot(t1[2]);
         double lo0 = std::min({a0, a1, a2}), hi0 = std::max({a0, a1, a2});
@@ -156,7 +157,8 @@ bool trisOverlap(const std::array<Vec3, 3> &t0, const std::array<Vec3, 3> &t1) {
     for (int i = 0; i < 3; ++i) {
         if (sep(n0.cross(e0[i])) || sep(n1.cross(e1[i]))) return false;
         for (int j = 0; j < 3; ++j) {
-            if (sep(e0[i].cross(e1[i]))) return false;
+            //fixed typo: was e1[i] instead of e1[j]
+            if (sep(e0[i].cross(e1[j]))) return false;
         }
     }
     return true;
@@ -430,6 +432,59 @@ double SurfaceIndex::signedDistance(const Vec3 &p) const {
     ClosestHit hit = query(p);
     if (hit.face < 0) return hit.dist;
     return inside(p) ? -hit.dist : hit.dist;
+}
+
+//check if any two non-adjacent triangles in this mesh cross each other using the bvh
+bool SurfaceIndex::intersectsSelf() const {
+    if (empty()) return false;
+    const Mesh &m = *impl->src;
+    std::vector<int> stk;
+    stk.reserve(64);
+
+    for (int fi : impl->order) {
+        const Box &fb = impl->triBoxes[fi];
+        const Face &f0 = m.faces[fi];
+        std::array<Vec3, 3> t0 = {m.vertices[f0[0]], m.vertices[f0[1]], m.vertices[f0[2]]};
+
+        stk.clear();
+        stk.push_back(0);
+        while (!stk.empty()) {
+            int ni = stk.back();
+            stk.pop_back();
+            const auto &nd = impl->nodes[ni];
+            if (!nd.box.intersects(fb)) continue;
+
+            if (nd.isLeaf()) {
+                for (int k = nd.start; k < nd.end; ++k) {
+                    int fj = impl->order[k];
+                    if (fj <= fi) continue; //only test each pair once
+                    const Face &f1 = m.faces[fj];
+                    if (shareVert(f0, f1)) continue;
+                    if (!impl->triBoxes[fj].intersects(fb)) continue;
+
+                    std::array<Vec3, 3> t1 = {m.vertices[f1[0]], m.vertices[f1[1]], m.vertices[f1[2]]};
+                    if (trisOverlap(t0, t1)) return true;
+                }
+            } else {
+                stk.push_back(nd.left);
+                stk.push_back(nd.right);
+            }
+        }
+    }
+    return false;
+}
+
+MeshCheck checkAndIndex(const Mesh &m, SurfaceIndex &out) {
+    MeshCheck chk = checkTopology(m);
+    if (!chk.ok) return chk;
+    out = SurfaceIndex(m);
+    if (out.intersectsSelf()) return {false, "non-adjacent triangles intersect"};
+    return {true, ""};
+}
+
+MeshCheck checkMesh(const Mesh &m) {
+    SurfaceIndex bvh;
+    return checkAndIndex(m, bvh);
 }
 
 }

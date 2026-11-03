@@ -38,6 +38,7 @@ public:
     ContactHit queryContact(const Vec3 &p) const;
     bool inside(const Vec3 &p) const;
     bool insideByWinding(const Vec3 &p) const;
+    bool intersectsSelf() const;
     double unsignedDistance(const Vec3 &p) const;
     double signedDistance(const Vec3 &p) const;
 
@@ -60,8 +61,9 @@ struct Grid {
 void computeNormals(Mesh &mesh);
 
 //barycentric weights (u,v,w) moved to triangle_projection.hpp
-//check closed 2-manifold + consistent winding (no self-intersection check yet)
+//check closed 2-manifold + winding + self-intersections
 MeshCheck checkMesh(const Mesh &m);
+MeshCheck checkAndIndex(const Mesh &m, SurfaceIndex &out);
 
 //flood fill from outer boundary so sealed air pockets inside become negative too
 void fillInterior(Grid &grid);
