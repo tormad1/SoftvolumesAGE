@@ -294,7 +294,8 @@ bool SurfaceIndex::insideByWinding(const Vec3 &p) const {
         if (la <= 1e-14 || lb <= 1e-14 || lc <= 1e-14) return true;
         double num = a.dot(b.cross(c));
         double den = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
-        wn += std::atan2(num, den);
+        //oops forgot the 2* in van oosterom formula so wn was half what it should be
+        wn += 2.0 * std::atan2(num, den);
     }
     return wn > 2.0 * std::numbers::pi;
 }
@@ -308,6 +309,7 @@ bool SurfaceIndex::inside(const Vec3 &p) const {
 
     const Mesh &m = *impl->src;
     const Vec3 dir(1.0, 0.0, 0.0);
+    constexpr double eps = 1e-8;
     int hits = 0;
 
     std::vector<int> stk;
@@ -318,9 +320,9 @@ bool SurfaceIndex::inside(const Vec3 &p) const {
         int ni = stk.back();
         stk.pop_back();
         const auto &nd = impl->nodes[ni];
-        if (p.x() > nd.box.max().x()) continue;
-        if (p.y() < nd.box.min().y() || p.y() > nd.box.max().y()) continue;
-        if (p.z() < nd.box.min().z() || p.z() > nd.box.max().z()) continue;
+        if (p.x() > nd.box.max().x() + eps) continue;
+        if (p.y() < nd.box.min().y() - eps || p.y() > nd.box.max().y() + eps) continue;
+        if (p.z() < nd.box.min().z() - eps || p.z() > nd.box.max().z() + eps) continue;
 
         if (nd.isLeaf()) {
             for (int i = nd.start; i < nd.end; ++i) {
@@ -332,19 +334,23 @@ bool SurfaceIndex::inside(const Vec3 &p) const {
                 Vec3 e2 = c - a;
                 Vec3 h = dir.cross(e2);
                 double det = e1.dot(h);
-                if (std::abs(det) < 1e-12) continue;
+                //coplanar hit, bail to winding so we dont mess up parity
+                if (std::abs(det) < 1e-12) return insideByWinding(p);
 
                 double inv = 1.0 / det;
                 Vec3 s = p - a;
                 double u = inv * s.dot(h);
-                if (u < 0.0 || u > 1.0) continue;
+                if (u < -eps || u > 1.0 + eps) continue;
 
                 Vec3 q = s.cross(e1);
                 double v = inv * dir.dot(q);
-                if (v < 0.0 || u + v > 1.0) continue;
+                if (v < -eps || u + v > 1.0 + eps) continue;
 
                 double t = inv * e2.dot(q);
-                if (t > 0.0) hits++;
+                if (t < -eps) continue;
+                //ray grazed an edge, vertex, or sits on surface -> fall back to winding
+                if (t <= eps || u <= eps || v <= eps || u + v >= 1.0 - eps) return insideByWinding(p);
+                hits++;
             }
         } else {
             stk.push_back(nd.left);
