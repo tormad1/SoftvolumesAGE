@@ -2,6 +2,7 @@
 #include "triangle_projection.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -124,6 +125,41 @@ using Box = Eigen::AlignedBox3d;
 double boxDist2(const Box &b, const Vec3 &p) {
     Vec3 clamped = p.cwiseMax(b.min()).cwiseMin(b.max());
     return (p - clamped).squaredNorm();
+}
+
+bool shareVert(const Face &a, const Face &b) {
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            if (a[i] == b[j]) return true;
+        }
+    }
+    return false;
+}
+
+//separating axis theorem test for two 3d triangles (2 face normals + 6 edge-in-plane + 9 edge crosses)
+//https://en.wikipedia.org/wiki/Hyperplane_separation_theorem
+bool trisOverlap(const std::array<Vec3, 3> &t0, const std::array<Vec3, 3> &t1) {
+    auto sep = [&](const Vec3 &ax) -> bool {
+        double a0 = ax.dot(t0[0]), a1 = ax.dot(t0[1]), a2 = ax.dot(t0[2]);
+        double b0 = ax.dot(t1[0]), b1 = ax.dot(t1[1]), b2 = ax.dot(t1[2]);
+        double lo0 = std::min({a0, a1, a2}), hi0 = std::max({a0, a1, a2});
+        double lo1 = std::min({b0, b1, b2}), hi1 = std::max({b0, b1, b2});
+        return hi0 < lo1 || hi1 < lo0;
+    };
+
+    std::array<Vec3, 3> e0 = {t0[1] - t0[0], t0[2] - t0[1], t0[0] - t0[2]};
+    std::array<Vec3, 3> e1 = {t1[1] - t1[0], t1[2] - t1[1], t1[0] - t1[2]};
+    Vec3 n0 = e0[0].cross(t0[2] - t0[0]);
+    Vec3 n1 = e1[0].cross(t1[2] - t1[0]);
+
+    if (sep(n0) || sep(n1)) return false;
+    for (int i = 0; i < 3; ++i) {
+        if (sep(n0.cross(e0[i])) || sep(n1.cross(e1[i]))) return false;
+        for (int j = 0; j < 3; ++j) {
+            if (sep(e0[i].cross(e1[i]))) return false;
+        }
+    }
+    return true;
 }
 
 }
