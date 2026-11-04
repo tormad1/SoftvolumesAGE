@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "reconstruction/solid_support.hpp"
 
 #include <cmath>
 
@@ -16,17 +17,19 @@ namespace {
 //fast path: if a single closed bone already covers all control points and meets volume target just return it
 bool useBareBone(const Region &reg, Mesh &out) {
     if (reg.bones.size() != 1 || reg.bones[0].isDot()) return false;
-    detail::SurfaceIndex bvh;
-    if (!detail::checkAndIndex(reg.bones[0].mesh, bvh).ok) return false;
+    Mesh sol = detail::solidSupport(reg.bones[0]);
+    if (sol.faces.empty()) return false;
 
-    double bv = enclosedVolume(reg.bones[0].mesh);
-    if (reg.targetVolume > bv) return false;
+    detail::SurfaceIndex bvh(sol);
+    double bv = enclosedVolume(sol);
+    if (reg.targetVolume > bv + 1e-9) return false;
 
+    //fixed strict < 0 check from before so points right on the bone surface still count as covered
     for (const auto &pt : reg.points) {
-        if (bvh.signedDistance(pt.position) >= 0.0) return false;
+        if (bvh.signedDistance(pt.position) > 1e-6) return false;
     }
 
-    out = reg.bones[0].mesh;
+    out = std::move(sol);
     return true;
 }
 
