@@ -6,6 +6,43 @@
 
 namespace softvolume::detail {
 
+//3d separable [1 2 1]/4 binomial blur to soften blocky voxel steps before extraction
+//https://en.wikipedia.org/wiki/Binomial_coefficient
+//https://en.wikipedia.org/wiki/Gaussian_blur
+void smoothGrid(Grid &g, int passes) {
+    if (g.size.minCoeff() < 3 || g.values.size() < static_cast<size_t>(g.size.prod())) return;
+    const int nx = g.size.x();
+    const int ny = g.size.y();
+    const int nz = g.size.z();
+
+    for (int p = 0; p < passes; ++p) {
+        for (int z = 1; z < nz - 1; ++z) {
+            for (int y = 1; y < ny - 1; ++y) {
+                for (int x = 1; x < nx - 1; ++x) {
+                    int i = g.index(x, y, z);
+                    g.values[i] = 0.25 * g.values[g.index(x - 1, y, z)] + 0.5 * g.values[i] + 0.25 * g.values[g.index(x + 1, y, z)];
+                }
+            }
+        }
+        for (int z = 1; z < nz - 1; ++z) {
+            for (int y = 1; y < ny - 1; ++y) {
+                for (int x = 1; x < nx - 1; ++x) {
+                    int i = g.index(x, y, z);
+                    g.values[i] = 0.25 * g.values[g.index(x, y - 1, z)] + 0.5 * g.values[i] + 0.25 * g.values[g.index(x, y + 1, z)];
+                }
+            }
+        }
+        for (int z = 1; z < nz - 1; ++z) {
+            for (int y = 1; y < ny - 1; ++y) {
+                for (int x = 1; x < nx - 1; ++x) {
+                    int i = g.index(x, y, z);
+                    g.values[i] = 0.25 * g.values[g.index(x, y, z - 1)] + 0.5 * g.values[i] + 0.25 * g.values[g.index(x, y, z + 1)];
+                }
+            }
+        }
+    }
+}
+
 //surface nets isosurface extraction (dual of marching cubes, puts one vertex per crossing cube)
 //https://en.wikipedia.org/wiki/Marching_cubes
 //https://en.wikipedia.org/wiki/Dual_contouring
