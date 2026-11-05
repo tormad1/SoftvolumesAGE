@@ -14,29 +14,115 @@ void smoothGrid(Grid &g, int passes) {
     const int nx = g.size.x();
     const int ny = g.size.y();
     const int nz = g.size.z();
+    //fixed in place blur drift from last commit by ping ponging with a scratch buffer
+    std::vector<double> tmp = g.values;
 
     for (int p = 0; p < passes; ++p) {
+        tmp = g.values;
         for (int z = 1; z < nz - 1; ++z) {
             for (int y = 1; y < ny - 1; ++y) {
                 for (int x = 1; x < nx - 1; ++x) {
                     int i = g.index(x, y, z);
-                    g.values[i] = 0.25 * g.values[g.index(x - 1, y, z)] + 0.5 * g.values[i] + 0.25 * g.values[g.index(x + 1, y, z)];
+                    tmp[i] = 0.25 * g.values[g.index(x - 1, y, z)] + 0.5 * g.values[i] + 0.25 * g.values[g.index(x + 1, y, z)];
                 }
             }
         }
+        g.values.swap(tmp);
+        tmp = g.values;
         for (int z = 1; z < nz - 1; ++z) {
             for (int y = 1; y < ny - 1; ++y) {
                 for (int x = 1; x < nx - 1; ++x) {
                     int i = g.index(x, y, z);
-                    g.values[i] = 0.25 * g.values[g.index(x, y - 1, z)] + 0.5 * g.values[i] + 0.25 * g.values[g.index(x, y + 1, z)];
+                    tmp[i] = 0.25 * g.values[g.index(x, y - 1, z)] + 0.5 * g.values[i] + 0.25 * g.values[g.index(x, y + 1, z)];
                 }
             }
         }
+        g.values.swap(tmp);
+        tmp = g.values;
         for (int z = 1; z < nz - 1; ++z) {
             for (int y = 1; y < ny - 1; ++y) {
                 for (int x = 1; x < nx - 1; ++x) {
                     int i = g.index(x, y, z);
-                    g.values[i] = 0.25 * g.values[g.index(x, y, z - 1)] + 0.5 * g.values[i] + 0.25 * g.values[g.index(x, y, z + 1)];
+                    tmp[i] = 0.25 * g.values[g.index(x, y, z - 1)] + 0.5 * g.values[i] + 0.25 * g.values[g.index(x, y, z + 1)];
+                }
+            }
+        }
+        g.values.swap(tmp);
+    }
+}
+
+namespace {
+
+//check if a subset of the 8 cube corners is one connected piece along cube edges
+//https://en.wikipedia.org/wiki/Digital_topology
+bool oneComponent(int bits) {
+    if (bits == 0) return true;
+    int start = 0;
+    while (((bits >> start) & 1) == 0) start++;
+    int seen = 1 << start;
+    int q[8];
+    int head = 0;
+    int tail = 0;
+    q[tail++] = start;
+    while (head < tail) {
+        int u = q[head++];
+        for (int b = 0; b < 3; ++b) {
+            int v = u ^ (1 << b);
+            if (((bits >> v) & 1) && ((seen >> v) & 1) == 0) {
+                seen |= (1 << v);
+                q[tail++] = v;
+            }
+        }
+    }
+    return seen == bits;
+}
+
+//256 entry table: cell is manifold safe iff both inside corners and outside corners are 1 connected piece
+std::array<unsigned char, 256> makeSimpleTable() {
+    std::array<unsigned char, 256> tbl{};
+    for (int mask = 0; mask < 256; ++mask) {
+        tbl[mask] = (oneComponent(mask) && oneComponent((~mask) & 255)) ? 1 : 0;
+    }
+    return tbl;
+}
+
+}
+
+//nudge corners on ambiguous saddle cells so surface nets wont make non manifold pinch verts
+void disambiguateGrid(Grid &g, double iso) {
+    if (g.size.minCoeff() < 2 || g.values.size() < static_cast<size_t>(g.size.prod())) return;
+    static const auto simpleCell = makeSimpleTable();
+    const int cx = g.size.x() - 1;
+    const int cy = g.size.y() - 1;
+    const int cz = g.size.z() - 1;
+    const double nudge = 1e-6 * std::max(g.cell, 1e-4);
+
+    for (int z = 0; z < cz; ++z) {
+        for (int y = 0; y < cy; ++y) {
+            for (int x = 0; x < cx; ++x) {
+                int cIdx[8];
+                int mask = 0;
+                for (int c = 0; c < 8; ++c) {
+                    cIdx[c] = g.index(x + (c & 1), y + ((c >> 1) & 1), z + ((c >> 2) & 1));
+                    if (g.values[cIdx[c]] < iso) mask |= (1 << c);
+                }
+                if (simpleCell[mask]) continue;
+
+                //flip whichever corner closest to iso makes the cell simple again
+                int bestC = -1;
+                double bestGap = 1e30;
+                for (int c = 0; c < 8; ++c) {
+                    int flipped = mask ^ (1 << c);
+                    if (!simpleCell[flipped]) continue;
+                    double gap = std::abs(g.values[cIdx[c]] - iso);
+                    if (gap < bestGap) {
+                        bestGap = gap;
+                        bestC = c;
+                    }
+                }
+                if (bestC >= 0) {
+                    bool wasIn = (mask >> bestC) & 1;
+                    g.values[cIdx[bestC]] = wasIn ? (iso + nudge) : (iso - nudge);
                 }
             }
         }
@@ -46,7 +132,6 @@ void smoothGrid(Grid &g, int passes) {
 //surface nets isosurface extraction (dual of marching cubes, puts one vertex per crossing cube)
 //https://en.wikipedia.org/wiki/Marching_cubes
 //https://en.wikipedia.org/wiki/Dual_contouring
-//todo: ambiguous saddle cells still collapse into pinch points (issue 5)
 Mesh extractSurfaceNets(const Grid &g, double iso) {
     Mesh m;
     if (g.size.minCoeff() < 2 || g.values.size() < static_cast<size_t>(g.size.prod())) return m;

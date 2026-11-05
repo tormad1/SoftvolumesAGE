@@ -73,6 +73,7 @@ Mesh extract(const Grid &grid, double iso = 0.0);
 
 //dual surface nets extraction (cleaner quad topology than marching tets)
 void smoothGrid(Grid &g, int passes = 1);
+void disambiguateGrid(Grid &g, double iso = 0.0);
 Mesh extractSurfaceNets(const Grid &g, double iso = 0.0);
 
 }
