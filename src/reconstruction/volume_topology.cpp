@@ -68,12 +68,16 @@ Mesh extractSurfaceNets(const Grid &g, double iso) {
 
     auto emitQuad = [&](int v0, int v1, int v2, int v3, bool flip) {
         if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return;
-        if (flip) {
-            m.faces.emplace_back(v0, v3, v2);
-            m.faces.emplace_back(v0, v2, v1);
-        } else {
+        if (flip) std::swap(v1, v3);
+        //split along the shorter diagonal to avoid super skinny triangles
+        double d02 = (m.vertices[v0] - m.vertices[v2]).squaredNorm();
+        double d13 = (m.vertices[v1] - m.vertices[v3]).squaredNorm();
+        if (d02 <= d13) {
             m.faces.emplace_back(v0, v1, v2);
             m.faces.emplace_back(v0, v2, v3);
+        } else {
+            m.faces.emplace_back(v1, v2, v3);
+            m.faces.emplace_back(v1, v3, v0);
         }
     };
 
@@ -89,13 +93,14 @@ Mesh extractSurfaceNets(const Grid &g, double iso) {
         }
     }
 
+    //fixed y edge quad order so right hand rule actually points +Y instead of -Y
     for (int z = 1; z < nz - 1; ++z) {
         for (int y = 0; y < ny - 1; ++y) {
             for (int x = 1; x < nx - 1; ++x) {
                 bool in0 = g.values[g.index(x, y, z)] < iso;
                 bool in1 = g.values[g.index(x, y + 1, z)] < iso;
                 if (in0 == in1) continue;
-                emitQuad(cellVert[cellId(x - 1, y, z - 1)], cellVert[cellId(x, y, z - 1)], cellVert[cellId(x, y, z)], cellVert[cellId(x - 1, y, z)], !in0);
+                emitQuad(cellVert[cellId(x - 1, y, z - 1)], cellVert[cellId(x - 1, y, z)], cellVert[cellId(x, y, z)], cellVert[cellId(x, y, z - 1)], !in0);
             }
         }
     }
