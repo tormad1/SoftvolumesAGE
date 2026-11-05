@@ -71,4 +71,7 @@ void fillInterior(Grid &grid);
 //isosurface extraction via marching tetrahedra
 Mesh extract(const Grid &grid, double iso = 0.0);
 
+//dual surface nets extraction (cleaner quad topology than marching tets)
+Mesh extractSurfaceNets(const Grid &g, double iso = 0.0);
+
 }

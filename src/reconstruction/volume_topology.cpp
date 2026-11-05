@@ -1,0 +1,118 @@
+#include "internal.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+namespace softvolume::detail {
+
+//surface nets isosurface extraction (dual of marching cubes, puts one vertex per crossing cube)
+//https://en.wikipedia.org/wiki/Marching_cubes
+//https://en.wikipedia.org/wiki/Dual_contouring
+//todo: ambiguous saddle cells still collapse into pinch points (issue 5)
+Mesh extractSurfaceNets(const Grid &g, double iso) {
+    Mesh m;
+    if (g.size.minCoeff() < 2 || g.values.size() < static_cast<size_t>(g.size.prod())) return m;
+
+    const int nx = g.size.x();
+    const int ny = g.size.y();
+    const int nz = g.size.z();
+    const int cx = nx - 1;
+    const int cy = ny - 1;
+    const int cz = nz - 1;
+    auto cellId = [&](int x, int y, int z) -> int { return x + cx * (y + cy * z); };
+
+    //12 edges of a unit cube indexed by corner bits (dx + 2*dy + 4*dz)
+    static constexpr int cubeEdges[12][2] = { {0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7} };
+
+    std::vector<int> cellVert(static_cast<size_t>(cx) * cy * cz, -1);
+
+    //pass 1: average all sign changing edge crossings inside each active cube
+    for (int z = 0; z < cz; ++z) {
+        for (int y = 0; y < cy; ++y) {
+            for (int x = 0; x < cx; ++x) {
+                double cv[8];
+                Vec3 cp[8];
+                int mask = 0;
+                for (int c = 0; c < 8; ++c) {
+                    int dx = c & 1;
+                    int dy = (c >> 1) & 1;
+                    int dz = (c >> 2) & 1;
+                    cv[c] = g.values[g.index(x + dx, y + dy, z + dz)];
+                    cp[c] = g.point(x + dx, y + dy, z + dz);
+                    if (cv[c] < iso) mask |= (1 << c);
+                }
+                if (mask == 0 || mask == 255) continue;
+
+                Vec3 avg = Vec3::Zero();
+                int hits = 0;
+                for (int e = 0; e < 12; ++e) {
+                    int a = cubeEdges[e][0];
+                    int b = cubeEdges[e][1];
+                    bool inA = cv[a] < iso;
+                    bool inB = cv[b] < iso;
+                    if (inA == inB) continue;
+                    double denom = cv[b] - cv[a];
+                    double t = std::abs(denom) > 1e-14 ? std::clamp((iso - cv[a]) / denom, 0.0, 1.0) : 0.5;
+                    avg += cp[a] + t * (cp[b] - cp[a]);
+                    hits++;
+                }
+                if (hits == 0) continue;
+
+                int vid = static_cast<int>(m.vertices.size());
+                m.vertices.push_back(avg / static_cast<double>(hits));
+                cellVert[cellId(x, y, z)] = vid;
+            }
+        }
+    }
+
+    auto emitQuad = [&](int v0, int v1, int v2, int v3, bool flip) {
+        if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) return;
+        if (flip) {
+            m.faces.emplace_back(v0, v3, v2);
+            m.faces.emplace_back(v0, v2, v1);
+        } else {
+            m.faces.emplace_back(v0, v1, v2);
+            m.faces.emplace_back(v0, v2, v3);
+        }
+    };
+
+    //pass 2: emit one quad for each interior grid edge that crosses iso
+    for (int z = 1; z < nz - 1; ++z) {
+        for (int y = 1; y < ny - 1; ++y) {
+            for (int x = 0; x < nx - 1; ++x) {
+                bool in0 = g.values[g.index(x, y, z)] < iso;
+                bool in1 = g.values[g.index(x + 1, y, z)] < iso;
+                if (in0 == in1) continue;
+                emitQuad(cellVert[cellId(x, y - 1, z - 1)], cellVert[cellId(x, y, z - 1)], cellVert[cellId(x, y, z)], cellVert[cellId(x, y - 1, z)], !in0);
+            }
+        }
+    }
+
+    for (int z = 1; z < nz - 1; ++z) {
+        for (int y = 0; y < ny - 1; ++y) {
+            for (int x = 1; x < nx - 1; ++x) {
+                bool in0 = g.values[g.index(x, y, z)] < iso;
+                bool in1 = g.values[g.index(x, y + 1, z)] < iso;
+                if (in0 == in1) continue;
+                emitQuad(cellVert[cellId(x - 1, y, z - 1)], cellVert[cellId(x, y, z - 1)], cellVert[cellId(x, y, z)], cellVert[cellId(x - 1, y, z)], !in0);
+            }
+        }
+    }
+
+    for (int z = 0; z < nz - 1; ++z) {
+        for (int y = 1; y < ny - 1; ++y) {
+            for (int x = 1; x < nx - 1; ++x) {
+                bool in0 = g.values[g.index(x, y, z)] < iso;
+                bool in1 = g.values[g.index(x, y, z + 1)] < iso;
+                if (in0 == in1) continue;
+                emitQuad(cellVert[cellId(x - 1, y - 1, z)], cellVert[cellId(x, y - 1, z)], cellVert[cellId(x, y, z)], cellVert[cellId(x - 1, y, z)], !in0);
+            }
+        }
+    }
+
+    computeNormals(m);
+    return m;
+}
+
+}
