@@ -261,14 +261,19 @@ void relaxMesh(Mesh &m, int iters, double lambda) {
         nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
     }
 
+    std::vector<Vec3> next(nv);
     for (int it = 0; it < iters; ++it) {
         for (int i = 0; i < nv; ++i) {
-            if (adj[i].empty()) continue;
+            if (adj[i].empty()) {
+                next[i] = m.vertices[i];
+                continue;
+            }
             Vec3 avg = Vec3::Zero();
             for (int j : adj[i]) avg += m.vertices[j];
             avg /= static_cast<double>(adj[i].size());
-            m.vertices[i] += lambda * (avg - m.vertices[i]);
+            next[i] = m.vertices[i] + lambda * (avg - m.vertices[i]);
         }
+        m.vertices.swap(next);
     }
     computeNormals(m);
 }
@@ -294,6 +299,7 @@ void matchVolume(Mesh &m, double targetVol, int iters) {
 
         double step = 0.8 * err / area;
         for (size_t i = 0; i < m.vertices.size(); ++i) m.vertices[i] += step * m.normals[i];
+        computeNormals(m);
     }
 }
 
