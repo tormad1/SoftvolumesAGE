@@ -242,4 +242,59 @@ Mesh extractSurfaceNets(const Grid &g, double iso) {
     return m;
 }
 
+//simple uniform laplacian smoothing to take the boxy staircase look out of surface nets
+//https://en.wikipedia.org/wiki/Laplacian_smoothing
+void relaxMesh(Mesh &m, int iters, double lambda) {
+    if (m.vertices.empty() || m.faces.empty() || iters <= 0) return;
+    const int nv = static_cast<int>(m.vertices.size());
+    std::vector<std::vector<int>> adj(nv);
+    for (const auto &f : m.faces) {
+        adj[f[0]].push_back(f[1]);
+        adj[f[0]].push_back(f[2]);
+        adj[f[1]].push_back(f[0]);
+        adj[f[1]].push_back(f[2]);
+        adj[f[2]].push_back(f[0]);
+        adj[f[2]].push_back(f[1]);
+    }
+    for (auto &nb : adj) {
+        std::sort(nb.begin(), nb.end());
+        nb.erase(std::unique(nb.begin(), nb.end()), nb.end());
+    }
+
+    for (int it = 0; it < iters; ++it) {
+        for (int i = 0; i < nv; ++i) {
+            if (adj[i].empty()) continue;
+            Vec3 avg = Vec3::Zero();
+            for (int j : adj[i]) avg += m.vertices[j];
+            avg /= static_cast<double>(adj[i].size());
+            m.vertices[i] += lambda * (avg - m.vertices[i]);
+        }
+    }
+    computeNormals(m);
+}
+
+//push vertices along normals using dV / area steps until enclosedVolume matches targetVol
+//https://en.wikipedia.org/wiki/Newton%27s_method
+void matchVolume(Mesh &m, double targetVol, int iters) {
+    if (m.vertices.empty() || m.faces.empty() || targetVol <= 0.0) return;
+    if (m.normals.size() != m.vertices.size()) computeNormals(m);
+
+    for (int it = 0; it < iters; ++it) {
+        double cur = enclosedVolume(m);
+        double err = targetVol - cur;
+        if (std::abs(err) <= 1e-6 * std::max(targetVol, 1.0)) break;
+
+        double area = 0.0;
+        for (const auto &f : m.faces) {
+            Vec3 e0 = m.vertices[f[1]] - m.vertices[f[0]];
+            Vec3 e1 = m.vertices[f[2]] - m.vertices[f[0]];
+            area += 0.5 * e0.cross(e1).norm();
+        }
+        if (area <= 1e-12) break;
+
+        double step = 0.8 * err / area;
+        for (size_t i = 0; i < m.vertices.size(); ++i) m.vertices[i] += step * m.normals[i];
+    }
+}
+
 }

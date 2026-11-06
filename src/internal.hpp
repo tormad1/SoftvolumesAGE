@@ -75,5 +75,7 @@ Mesh extract(const Grid &grid, double iso = 0.0);
 void smoothGrid(Grid &g, int passes = 1);
 void disambiguateGrid(Grid &g, double iso = 0.0);
 Mesh extractSurfaceNets(const Grid &g, double iso = 0.0);
+void relaxMesh(Mesh &m, int iters = 4, double lambda = 0.35);
+void matchVolume(Mesh &m, double targetVol, int iters = 12);
 
 }
