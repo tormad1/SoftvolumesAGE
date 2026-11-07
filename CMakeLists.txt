@@ -7,6 +7,7 @@ add_library(softvolume_core STATIC
   src/geometry.cpp
   src/reconstruct.cpp
   src/reconstruction/volume_topology.cpp
+  src/reconstruction/volume_shell.cpp
 )
 target_compile_features(softvolume_core PUBLIC cxx_std_20)
 target_include_directories(softvolume_core PUBLIC
