@@ -16,6 +16,7 @@ struct SurfaceMetric {
     using SpMat = Eigen::SparseMatrix<double>;
 
     SpMat L;
+    SpMat B;
     Eigen::VectorXd mass;
     double totalArea = 0.0;
 
@@ -23,6 +24,7 @@ struct SurfaceMetric {
         SurfaceMetric sm;
         const int nv = static_cast<int>(m.vertices.size());
         sm.L.resize(nv, nv);
+        sm.B.resize(nv, nv);
         sm.mass = Eigen::VectorXd::Zero(nv);
         if (nv == 0 || m.faces.empty()) return sm;
 
@@ -50,10 +52,13 @@ struct SurfaceMetric {
             sm.mass[i1] += area / 3.0;
             sm.mass[i2] += area / 3.0;
 
+            //fixed obtuse and sliver triangles blowing up cotangent with clamping and area floor
             auto cotAt = [&](const Vec3 &v, const Vec3 &u0, const Vec3 &u1) -> double {
                 Vec3 a = u0 - v;
                 Vec3 b = u1 - v;
-                return a.dot(b) / a.cross(b).norm();
+                double sinLen = a.cross(b).norm();
+                if (sinLen <= 1e-12) return 0.0;
+                return std::clamp(a.dot(b) / sinLen, 0.0, 1e3);
             };
 
             addEdge(i1, i2, 0.5 * cotAt(p0, p1, p2));
@@ -66,7 +71,19 @@ struct SurfaceMetric {
 
         sm.L.setFromTriplets(trips.begin(), trips.end());
         sm.L.makeCompressed();
+
+        //biharmonic bending energy B = L * M^-1 * L so point pulls make smooth domes instead of pointy tents
+        //https://en.wikipedia.org/wiki/Biharmonic_equation
+        Eigen::VectorXd invM = sm.mass.cwiseInverse();
+        sm.B = (sm.L * invM.asDiagonal() * sm.L).pruned(1e-14);
+        sm.B.makeCompressed();
         return sm;
+    }
+
+    SpMat energy(double memW, double bendW) const {
+        SpMat A = memW * L + bendW * B;
+        A.makeCompressed();
+        return A;
     }
 };
 
