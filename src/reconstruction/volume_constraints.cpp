@@ -48,8 +48,9 @@ std::vector<Vec3> contactForces(const Mesh &m, const std::vector<ShellContact> &
         if (c.pinned) {
             forces[c.vert] += stiff * diff;
         } else {
+            //only push outward when violating, fixed sticky pull from last commit
             double pen = diff.dot(c.normal);
-            forces[c.vert] += stiff * pen * c.normal;
+            if (pen > 0.0) forces[c.vert] += stiff * pen * c.normal;
         }
     }
     return forces;
@@ -74,8 +75,9 @@ double projectVolumeContacts(Mesh &m, const std::vector<ShellContact> &contacts,
             if (c.pinned) {
                 m.vertices[c.vert] = c.target;
             } else {
+                //unilateral push only, never suck flesh inward past the support
                 double pen = (c.target - m.vertices[c.vert]).dot(c.normal);
-                m.vertices[c.vert] += pen * c.normal;
+                if (pen > 0.0) m.vertices[c.vert] += pen * c.normal;
             }
         }
 
