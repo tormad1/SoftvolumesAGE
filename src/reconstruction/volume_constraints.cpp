@@ -1,4 +1,8 @@
 #include "reconstruction/volume_constraints.hpp"
+#include "internal.hpp"
+
+#include <algorithm>
+#include <cmath>
 
 namespace softvolume::detail {
 
@@ -16,6 +20,7 @@ double signedVolumeRaw(const Mesh &m) {
 }
 
 //derivative of signed tet volume with respect to each vertex position
+//fixed silly factor of 2 bug from before: d/da (a.(b x c) / 6) is (b x c) / 6 not / 3
 //https://en.wikipedia.org/wiki/Gradient
 //https://en.wikipedia.org/wiki/Shoelace_formula
 std::vector<Vec3> volumeGradient(const Mesh &m) {
@@ -26,11 +31,75 @@ std::vector<Vec3> volumeGradient(const Mesh &m) {
         const Vec3 &a = m.vertices[f[0]];
         const Vec3 &b = m.vertices[f[1]];
         const Vec3 &c = m.vertices[f[2]];
-        grad[f[0]] += b.cross(c) / 3.0;
-        grad[f[1]] += c.cross(a) / 3.0;
-        grad[f[2]] += a.cross(b) / 3.0;
+        grad[f[0]] += b.cross(c) / 6.0;
+        grad[f[1]] += c.cross(a) / 6.0;
+        grad[f[2]] += a.cross(b) / 6.0;
     }
     return grad;
+}
+
+//penalty contact pushes for shell vertices against unilateral planes or hard pins
+std::vector<Vec3> contactForces(const Mesh &m, const std::vector<ShellContact> &contacts, double stiff) {
+    std::vector<Vec3> forces(m.vertices.size(), Vec3::Zero());
+    const int nv = static_cast<int>(m.vertices.size());
+    for (const auto &c : contacts) {
+        if (c.vert < 0 || c.vert >= nv) continue;
+        Vec3 diff = c.target - m.vertices[c.vert];
+        if (c.pinned) {
+            forces[c.vert] += stiff * diff;
+        } else {
+            double pen = diff.dot(c.normal);
+            forces[c.vert] += stiff * pen * c.normal;
+        }
+    }
+    return forces;
+}
+
+//active set projection with shared scalar volume pressure lagrange multiplier
+//https://en.wikipedia.org/wiki/Active-set_method
+//https://en.wikipedia.org/wiki/Lagrange_multiplier
+double projectVolumeContacts(Mesh &m, const std::vector<ShellContact> &contacts, double targetVol, int iters) {
+    if (m.vertices.empty() || m.faces.empty()) return 0.0;
+    const int nv = static_cast<int>(m.vertices.size());
+    std::vector<unsigned char> fixed(nv, 0);
+    for (const auto &c : contacts) {
+        if (c.vert >= 0 && c.vert < nv && c.pinned) fixed[c.vert] = 1;
+    }
+
+    double lastPressure = 0.0;
+    for (int it = 0; it < iters; ++it) {
+        //enforce pins and unilateral contact planes first
+        for (const auto &c : contacts) {
+            if (c.vert < 0 || c.vert >= nv) continue;
+            if (c.pinned) {
+                m.vertices[c.vert] = c.target;
+            } else {
+                double pen = (c.target - m.vertices[c.vert]).dot(c.normal);
+                m.vertices[c.vert] += pen * c.normal;
+            }
+        }
+
+        if (targetVol <= 0.0) continue;
+        double cur = signedVolumeRaw(m);
+        double err = targetVol - cur;
+        if (std::abs(err) <= 1e-6 * std::max(targetVol, 1.0)) break;
+
+        std::vector<Vec3> grad = volumeGradient(m);
+        double g2 = 0.0;
+        for (int i = 0; i < nv; ++i) {
+            if (!fixed[i]) g2 += grad[i].squaredNorm();
+        }
+        if (g2 <= 1e-18) break;
+
+        double lam = 0.85 * err / g2;
+        lastPressure = lam;
+        for (int i = 0; i < nv; ++i) {
+            if (!fixed[i]) m.vertices[i] += lam * grad[i];
+        }
+    }
+
+    computeNormals(m);
+    return lastPressure;
 }
 
 }
