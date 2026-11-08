@@ -1,6 +1,8 @@
 #include "internal.hpp"
+#include "grid_budget.hpp"
 #include "reconstruction/solid_support.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace softvolume {
@@ -33,6 +35,57 @@ bool useBareBone(const Region &reg, Mesh &out) {
     return true;
 }
 
+//build a rough bounding capsule grid around bones and points to seed surface nets
+Mesh seedFromGrid(const Region &reg, double cs) {
+    Vec3 lo(1e30, 1e30, 1e30);
+    Vec3 hi(-1e30, -1e30, -1e30);
+    auto grow = [&](const Vec3 &v) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); };
+
+    std::vector<detail::SurfaceIndex> boneBvhs;
+    for (const auto &bn : reg.bones) {
+        for (const auto &v : bn.mesh.vertices) grow(v);
+        boneBvhs.emplace_back(bn.isDot() ? Mesh{} : bn.mesh);
+    }
+    for (const auto &pt : reg.points) grow(pt.position);
+
+    double rad = std::max(cs * 2.0, 0.06);
+    double pad = rad + cs * 3.0;
+    lo.array() -= pad;
+    hi.array() += pad;
+
+    Vec3 szD = ((hi - lo) / cs).array().ceil() + 2.0;
+    detail::requireGrid("Region seed", szD, cs);
+
+    detail::Grid g;
+    g.cell = cs;
+    g.origin = lo;
+    g.size = szD.cast<int>();
+    g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
+
+    for (int z = 0; z < g.size.z(); ++z) {
+        for (int y = 0; y < g.size.y(); ++y) {
+            for (int x = 0; x < g.size.x(); ++x) {
+                Vec3 p = g.point(x, y, z);
+                double d = 1e30;
+                for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
+                    const auto &bn = reg.bones[bi];
+                    double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - rad : boneBvhs[bi].signedDistance(p) - rad;
+                    d = std::min(d, bd);
+                }
+                for (const auto &pt : reg.points) d = std::min(d, (p - pt.position).norm() - rad);
+                g.values[g.index(x, y, z)] = d;
+            }
+        }
+    }
+
+    detail::fillInterior(g);
+    detail::smoothGrid(g, 1);
+    detail::disambiguateGrid(g, 0.0);
+    Mesh m = detail::extractSurfaceNets(g, 0.0);
+    detail::relaxMesh(m, 3, 0.3);
+    return m;
+}
+
 }
 
 ReconstructionResult reconstruct(const ReconstructionRequest &request) {
@@ -44,12 +97,12 @@ ReconstructionResult reconstruct(const ReconstructionRequest &request) {
         RegionResult rr;
         rr.id = reg.id;
         Mesh m;
-        if (useBareBone(reg, m)) {
-            rr.volume = enclosedVolume(m);
-            rr.mesh = std::move(m);
-        } else {
-            res.diagnostics.push_back({"wip_solver", "shell solver not wired up yet", reg.id, 0, false});
+        if (!useBareBone(reg, m)) {
+            Mesh seed = seedFromGrid(reg, request.settings.cellSize);
+            m = detail::solveVolumeShell(reg, seed, reg.targetVolume, request.settings.maxIterations);
         }
+        rr.volume = enclosedVolume(m);
+        rr.mesh = std::move(m);
         res.regions.push_back(std::move(rr));
     }
 
