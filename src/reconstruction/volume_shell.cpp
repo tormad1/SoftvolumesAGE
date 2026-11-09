@@ -2,7 +2,6 @@
 #include "reconstruction/surface_metric.hpp"
 #include "reconstruction/volume_constraints.hpp"
 
-#include <Eigen/Cholesky>
 #include <Eigen/SparseCholesky>
 #include <algorithm>
 #include <cmath>
@@ -39,9 +38,11 @@ struct SurfaceEnergy {
 
     bool factor(const Eigen::VectorXd &diagExtra) {
         SpMat A = base;
-        for (int i = 0; i < diagExtra.size(); ++i) A.coeffRef(i, i) += diagExtra[i];
+        //floor diagonal shift so flat patches never trip NumericalIssue in SimplicialLDLT
+        for (int i = 0; i < diagExtra.size(); ++i) A.coeffRef(i, i) += std::max(diagExtra[i], 1e-9);
         A.makeCompressed();
-        ldlt.compute(A);
+        ldlt.analyzePattern(A);
+        ldlt.factorize(A);
         ready = (ldlt.info() == Eigen::Success);
         return ready;
     }
@@ -51,7 +52,7 @@ struct SurfaceEnergy {
 
 }
 
-//shell solver migrating from dense LDLT to sparse SimplicialLDLT
+//sparse volume shell solver using SurfaceEnergy + active set contact projection
 Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters) {
     Mesh m = seed;
     if (m.vertices.empty() || m.faces.empty()) return m;
@@ -82,64 +83,34 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         }
     }
 
-    //testing sparse path first, keeping dense path below until im sure sparse matches
-    constexpr bool useSparse = true;
-    const int iters = std::max(1, std::min(maxIters, 10));
-
-    if (useSparse) {
-        SurfaceEnergy en;
-        en.init(m);
-        Eigen::VectorXd extra = 1e-3 * en.mass;
-        for (size_t k = 0; k < reg.points.size(); ++k) {
-            int vi = ptVert[k];
-            if (vi < 0) continue;
-            double ks = tightnessStiff(reg.points[k].tightness);
-            if (ks > 0.0) extra[vi] += ks * std::max(en.mass[vi], 1e-6);
-        }
-        if (en.factor(extra)) {
-            Eigen::MatrixXd baseRest = en.base * rest;
-            for (int it = 0; it < iters; ++it) {
-                Eigen::MatrixXd rhs = baseRest;
-                for (int i = 0; i < nv; ++i) rhs.row(i) += (1e-3 * en.mass[i]) * m.vertices[i].transpose();
-                for (size_t k = 0; k < reg.points.size(); ++k) {
-                    int vi = ptVert[k];
-                    if (vi < 0) continue;
-                    double ks = tightnessStiff(reg.points[k].tightness);
-                    if (ks > 0.0) rhs.row(vi) += (ks * std::max(en.mass[vi], 1e-6)) * reg.points[k].position.transpose();
-                }
-                Eigen::MatrixXd sol = en.solve(rhs);
-                for (int i = 0; i < nv; ++i) m.vertices[i] = sol.row(i).transpose();
-                projectVolumeContacts(m, contacts, targetVol, 8);
-            }
-            computeNormals(m);
-            return m;
-        }
+    SurfaceEnergy en;
+    en.init(m);
+    Eigen::VectorXd extra = 1e-3 * en.mass;
+    for (size_t k = 0; k < reg.points.size(); ++k) {
+        int vi = ptVert[k];
+        if (vi < 0) continue;
+        double ks = tightnessStiff(reg.points[k].tightness);
+        if (ks > 0.0) extra[vi] += ks * std::max(en.mass[vi], 1e-6);
     }
 
-    //old dense fallback left around for comparing results
-    SurfaceMetric sm = SurfaceMetric::build(m);
-    double h2 = sm.totalArea / std::max(1, static_cast<int>(m.faces.size()));
-    double bendW = std::max(h2 * 0.25, 1e-6);
-    Eigen::MatrixXd baseA = Eigen::MatrixXd(sm.energy(1.0, bendW));
-    for (int i = 0; i < nv; ++i) baseA(i, i) += 1e-3 * sm.mass[i];
+    if (!en.factor(extra)) {
+        computeNormals(m);
+        return m;
+    }
 
+    Eigen::MatrixXd baseRest = en.base * rest;
+    const int iters = std::max(1, std::min(maxIters, 16));
     for (int it = 0; it < iters; ++it) {
-        Eigen::MatrixXd A = baseA;
-        Eigen::MatrixXd rhs(nv, 3);
-        for (int i = 0; i < nv; ++i) rhs.row(i) = (1e-3 * sm.mass[i]) * m.vertices[i].transpose();
-        rhs += (baseA - Eigen::MatrixXd(sm.mass.asDiagonal() * 1e-3)) * rest;
+        Eigen::MatrixXd rhs = baseRest;
+        for (int i = 0; i < nv; ++i) rhs.row(i) += (1e-3 * en.mass[i]) * m.vertices[i].transpose();
         for (size_t k = 0; k < reg.points.size(); ++k) {
             int vi = ptVert[k];
             if (vi < 0) continue;
             double ks = tightnessStiff(reg.points[k].tightness);
-            if (ks <= 0.0) continue;
-            double w = ks * std::max(sm.mass[vi], 1e-6);
-            A(vi, vi) += w;
-            rhs.row(vi) += w * reg.points[k].position.transpose();
+            if (ks > 0.0) rhs.row(vi) += (ks * std::max(en.mass[vi], 1e-6)) * reg.points[k].position.transpose();
         }
-        Eigen::LDLT<Eigen::MatrixXd> ldlt(A);
-        if (ldlt.info() != Eigen::Success) break;
-        Eigen::MatrixXd sol = ldlt.solve(rhs);
+
+        Eigen::MatrixXd sol = en.solve(rhs);
         for (int i = 0; i < nv; ++i) m.vertices[i] = sol.row(i).transpose();
         projectVolumeContacts(m, contacts, targetVol, 8);
     }
