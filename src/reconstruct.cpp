@@ -98,7 +98,9 @@ ReconstructionResult reconstruct(const ReconstructionRequest &request) {
         rr.id = reg.id;
         Mesh m;
         if (!useBareBone(reg, m)) {
-            Mesh seed = seedFromGrid(reg, request.settings.cellSize);
+            Mesh seed;
+            if (reg.bones.size() == 1 && !reg.bones[0].isDot()) seed = detail::inflateBoneSeed(reg.bones[0], reg.targetVolume, request.settings.cellSize);
+            if (seed.faces.empty()) seed = seedFromGrid(reg, request.settings.cellSize);
             m = detail::solveVolumeShell(reg, seed, reg.targetVolume, request.settings.maxIterations);
         }
         rr.volume = enclosedVolume(m);

@@ -1,11 +1,14 @@
 #include "internal.hpp"
+#include "reconstruction/solid_support.hpp"
 #include "reconstruction/surface_metric.hpp"
 #include "reconstruction/volume_constraints.hpp"
 
 #include <Eigen/SparseCholesky>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <unordered_map>
 
 namespace softvolume::detail {
 
@@ -50,6 +53,87 @@ struct SurfaceEnergy {
     Eigen::MatrixXd solve(const Eigen::MatrixXd &rhs) const { return ldlt.solve(rhs); }
 };
 
+//average vertex normals with neighbors a few times so inflation doesnt crease sharp edges
+void smoothedNormals(Mesh &m, int passes) {
+    computeNormals(m);
+    const int nv = static_cast<int>(m.vertices.size());
+    std::vector<std::vector<int>> adj(nv);
+    for (const auto &f : m.faces) {
+        adj[f[0]].push_back(f[1]);
+        adj[f[0]].push_back(f[2]);
+        adj[f[1]].push_back(f[0]);
+        adj[f[1]].push_back(f[2]);
+        adj[f[2]].push_back(f[0]);
+        adj[f[2]].push_back(f[1]);
+    }
+    std::vector<Vec3> tmp(nv);
+    for (int p = 0; p < passes; ++p) {
+        for (int i = 0; i < nv; ++i) {
+            Vec3 s = m.normals[i];
+            for (int j : adj[i]) s += m.normals[j];
+            double len = s.norm();
+            tmp[i] = len > 1e-12 ? Vec3(s / len) : m.normals[i];
+        }
+        m.normals.swap(tmp);
+    }
+}
+
+//1 to 4 midpoint triangle subdivision so coarse bone meshes get enough resolution
+//https://en.wikipedia.org/wiki/Subdivision_surface
+void refineMesh(Mesh &m) {
+    std::unordered_map<std::uint64_t, int> midMap;
+    auto midpoint = [&](int a, int b) -> int {
+        int lo = std::min(a, b);
+        int hi = std::max(a, b);
+        std::uint64_t key = (static_cast<std::uint64_t>(lo) << 32) | static_cast<std::uint64_t>(hi);
+        auto it = midMap.find(key);
+        if (it != midMap.end()) return it->second;
+        int idx = static_cast<int>(m.vertices.size());
+        m.vertices.push_back(0.5 * (m.vertices[a] + m.vertices[b]));
+        midMap.emplace(key, idx);
+        return idx;
+    };
+
+    std::vector<Face> nextFaces;
+    nextFaces.reserve(m.faces.size() * 4);
+    for (const auto &f : m.faces) {
+        int m01 = midpoint(f[0], f[1]);
+        int m12 = midpoint(f[1], f[2]);
+        int m20 = midpoint(f[2], f[0]);
+        nextFaces.emplace_back(f[0], m01, m20);
+        nextFaces.emplace_back(m01, f[1], m12);
+        nextFaces.emplace_back(m20, m12, f[2]);
+        nextFaces.emplace_back(m01, m12, m20);
+    }
+    m.faces.swap(nextFaces);
+    computeNormals(m);
+}
+
+}
+
+//inflate a single closed mesh bone outward to make a cleaner starting shell than voxels
+Mesh inflateBoneSeed(const Bone &bn, double targetVol, double cs) {
+    Mesh m = solidSupport(bn);
+    if (m.faces.empty()) return {};
+
+    //subdivide until longest edge is roughly near cellSize (cap at 3 rounds)
+    for (int round = 0; round < 3; ++round) {
+        double maxE = 0.0;
+        for (const auto &f : m.faces) {
+            maxE = std::max(maxE, (m.vertices[f[1]] - m.vertices[f[0]]).norm());
+            maxE = std::max(maxE, (m.vertices[f[2]] - m.vertices[f[1]]).norm());
+            maxE = std::max(maxE, (m.vertices[f[0]] - m.vertices[f[2]]).norm());
+        }
+        if (maxE <= cs * 1.5 || m.faces.size() > 6000) break;
+        refineMesh(m);
+    }
+
+    smoothedNormals(m, 2);
+    double pad = std::max(cs * 0.5, 0.01);
+    for (size_t i = 0; i < m.vertices.size(); ++i) m.vertices[i] += pad * m.normals[i];
+    if (targetVol > enclosedVolume(m)) matchVolume(m, targetVol, 8);
+    computeNormals(m);
+    return m;
 }
 
 //sparse volume shell solver using SurfaceEnergy + active set contact projection
