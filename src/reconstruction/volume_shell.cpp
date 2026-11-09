@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <unordered_map>
 
@@ -52,6 +53,39 @@ struct SurfaceEnergy {
 
     Eigen::MatrixXd solve(const Eigen::MatrixXd &rhs) const { return ldlt.solve(rhs); }
 };
+
+//fnv1a hash over mesh topology and rest positions for single entry shell cache
+//https://en.wikipedia.org/wiki/Fowler%E2%80%93Noll%E2%80%93Vo_hash_function
+std::uint64_t hashShell(const Mesh &m) {
+    std::uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](std::uint64_t v) { h ^= v; h *= 1099511628211ULL; };
+    mix(static_cast<std::uint64_t>(m.vertices.size()));
+    mix(static_cast<std::uint64_t>(m.faces.size()));
+    for (const auto &f : m.faces) {
+        mix(static_cast<std::uint64_t>(f[0]));
+        mix(static_cast<std::uint64_t>(f[1]));
+        mix(static_cast<std::uint64_t>(f[2]));
+    }
+    for (const auto &v : m.vertices) {
+        for (int k = 0; k < 3; ++k) {
+            std::uint64_t bits = 0;
+            double val = v[k];
+            std::memcpy(&bits, &val, sizeof(bits));
+            mix(bits);
+        }
+    }
+    return h;
+}
+
+struct ShellCache {
+    std::uint64_t key = 0;
+    size_t nv = 0;
+    size_t nf = 0;
+    SurfaceEnergy energy;
+    bool valid = false;
+};
+
+thread_local ShellCache gShellCache;
 
 //average vertex normals with neighbors a few times so inflation doesnt crease sharp edges
 void smoothedNormals(Mesh &m, int passes) {
@@ -169,8 +203,15 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         }
     }
 
-    SurfaceEnergy en;
-    en.init(m);
+    std::uint64_t key = hashShell(seed);
+    if (!gShellCache.valid || gShellCache.key != key || gShellCache.nv != seed.vertices.size() || gShellCache.nf != seed.faces.size()) {
+        gShellCache.energy.init(m);
+        gShellCache.key = key;
+        gShellCache.nv = seed.vertices.size();
+        gShellCache.nf = seed.faces.size();
+        gShellCache.valid = true;
+    }
+    SurfaceEnergy &en = gShellCache.energy;
     Eigen::VectorXd extra = 1e-3 * en.mass;
     for (size_t k = 0; k < reg.points.size(); ++k) {
         int vi = ptVert[k];
