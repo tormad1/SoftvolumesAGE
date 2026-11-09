@@ -133,6 +133,8 @@ Mesh inflateBoneSeed(const Bone &bn, double targetVol, double cs) {
     for (size_t i = 0; i < m.vertices.size(); ++i) m.vertices[i] += pad * m.normals[i];
     if (targetVol > enclosedVolume(m)) matchVolume(m, targetVol, 8);
     computeNormals(m);
+    //concave bones can fold when pushed along normals, bail out to voxel grid if invalid
+    if (!checkMesh(m).ok) return {};
     return m;
 }
 
