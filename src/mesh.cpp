@@ -42,11 +42,9 @@ void computeNormals(Mesh &mesh) {
     mesh.normals.assign(mesh.vertices.size(), Vec3::Zero());
     const int n = static_cast<int>(mesh.vertices.size());
 
-    //accummulate face normals weighted by 2x triangle area
+    //accumulate face normals weighted by 2x triangle area
     for (const auto &f : mesh.faces) {
-        if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= n || f[1] >= n || f[2] >= n) {
-            continue;
-        }
+        if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= n || f[1] >= n || f[2] >= n) continue;
         const Vec3 &a = mesh.vertices[f[0]];
         const Vec3 &b = mesh.vertices[f[1]];
         const Vec3 &c = mesh.vertices[f[2]];
@@ -61,7 +59,7 @@ void computeNormals(Mesh &mesh) {
         if (len > 1e-12) {
             nr /= len;
         } else {
-            //fallback if a vertex is isolated or zero lenght
+            //fallback if a vertex is isolated or zero length
             nr = Vec3(0.0, 1.0, 0.0);
         }
     }

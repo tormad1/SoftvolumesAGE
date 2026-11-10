@@ -33,14 +33,12 @@ Vec3 evaluateBoneAnchor(const Bone &bone, const BoneAnchor &anchor) {
     if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= nv || f[1] >= nv || f[2] >= nv) {
         throw std::out_of_range("BoneAnchor references invalid face vertex");
     }
-    return anchor.barycentric[0] * bone.mesh.vertices[f[0]] +
-           anchor.barycentric[1] * bone.mesh.vertices[f[1]] +
-           anchor.barycentric[2] * bone.mesh.vertices[f[2]];
+    return anchor.barycentric[0] * bone.mesh.vertices[f[0]] + anchor.barycentric[1] * bone.mesh.vertices[f[1]] + anchor.barycentric[2] * bone.mesh.vertices[f[2]];
 }
 
 namespace detail {
 
-//6-connected flood fill from outside corners so trapped positive cavities get filled in
+//6 connected flood fill from outside corners so trapped positive cavities get filled in
 //https://en.wikipedia.org/wiki/Flood_fill
 void fillInterior(Grid &grid) {
     if (grid.values.empty() || grid.size.minCoeff() <= 0) return;

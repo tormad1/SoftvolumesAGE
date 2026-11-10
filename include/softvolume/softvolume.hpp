@@ -18,16 +18,15 @@ struct Mesh {
     std::vector<Vec3> normals;
 };
 
-//flesh point placed around a bone
+//control point placed around bone support to shape the flesh shell
 struct ControlPoint {
     Id id = 0;
     Vec3 position = Vec3::Zero();
-    double tightness = 0.0; //0 = loose, 1 = pinned to surface
+    double tightness = 0.0; //0 = loose, 1 = pinned to shell boundary
     bool guide = false;
 };
 
-//unified bone support: either a single dot (1 vertex, no faces) or a closed mesh
-//got tired of duplicating everything for DotBone vs MeshBone
+//unified bone support: either a single dot bone (1 vertex, no faces) or a closed mesh bone
 struct Bone {
     Id id = 0;
     Mesh mesh;
