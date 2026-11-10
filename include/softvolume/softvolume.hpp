@@ -71,10 +71,19 @@ struct Diagnostic {
     bool error = true;
 };
 
+struct ConstraintResiduals {
+    double volumeError = 0.0;
+    double maxPinError = 0.0;
+    double maxOutsidePoint = 0.0;
+    double maxBoneExposure = 0.0;
+    bool meshValid = false;
+};
+
 struct RegionResult {
     Id id = 0;
     Mesh mesh;
     double volume = 0.0;
+    ConstraintResiduals residuals;
 };
 
 struct ReconstructionResult {

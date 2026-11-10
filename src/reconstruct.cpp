@@ -86,6 +86,33 @@ Mesh seedFromGrid(const Region &reg, double cs) {
     return m;
 }
 
+//measure how well the fitted shell obeys mesh validity, volume target, pins, and loose point enclosure
+ConstraintResiduals measureRegion(const Region &reg, const Mesh &m, std::vector<Diagnostic> &diags) {
+    ConstraintResiduals cr;
+    detail::SurfaceIndex bvh;
+    detail::MeshCheck chk = detail::checkAndIndex(m, bvh);
+    cr.meshValid = chk.ok;
+    if (!chk.ok) diags.push_back({"invalid_mesh", chk.why, reg.id, 0, true});
+
+    double vol = enclosedVolume(m);
+    if (reg.targetVolume > 0.0) cr.volumeError = std::abs(vol - reg.targetVolume) / reg.targetVolume;
+    if (cr.volumeError > 0.02) diags.push_back({"volume_mismatch", "fitted volume missed target by more than 2 percent", reg.id, 0, false});
+
+    if (!bvh.empty()) {
+        for (const auto &pt : reg.points) {
+            double sd = bvh.signedDistance(pt.position);
+            if (pt.tightness >= 1.0 - 1e-6) {
+                cr.maxPinError = std::max(cr.maxPinError, std::abs(sd));
+            } else if (sd > 0.0) {
+                cr.maxOutsidePoint = std::max(cr.maxOutsidePoint, sd);
+            }
+        }
+    }
+    if (cr.maxPinError > 1e-2) diags.push_back({"pin_miss", "hard pin point missed shell surface", reg.id, 0, false});
+    if (cr.maxOutsidePoint > 1e-2) diags.push_back({"point_outside", "loose control point sits outside shell", reg.id, 0, false});
+    return cr;
+}
+
 }
 
 ReconstructionResult reconstruct(const ReconstructionRequest &request) {
@@ -104,6 +131,7 @@ ReconstructionResult reconstruct(const ReconstructionRequest &request) {
             m = detail::solveVolumeShell(reg, seed, reg.targetVolume, request.settings.maxIterations);
         }
         rr.volume = enclosedVolume(m);
+        rr.residuals = measureRegion(reg, m, res.diagnostics);
         rr.mesh = std::move(m);
         res.regions.push_back(std::move(rr));
     }
