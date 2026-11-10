@@ -142,7 +142,26 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         detail::SurfaceIndex bvh(m);
         auto exposed = detail::exposedBonePoints(reg, bvh, 1e-4);
         if (exposed.empty()) break;
-        for (const auto &ep : exposed) supportPts.push_back(ep.pt);
+
+        //sort deepest exposed bone points first, dedupe nearby ones, and cap per pass
+        std::sort(exposed.begin(), exposed.end(), [](const detail::ExposedPoint &a, const detail::ExposedPoint &b) { return a.depth > b.depth; });
+        double minGap2 = (0.5 * cfg.cellSize) * (0.5 * cfg.cellSize);
+        int added = 0;
+        for (const auto &ep : exposed) {
+            if (added >= 24) break;
+            bool dup = false;
+            for (const auto &old : supportPts) {
+                if ((old - ep.pt).squaredNorm() < minGap2) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                supportPts.push_back(ep.pt);
+                added++;
+            }
+        }
+        if (added == 0) break;
     }
 
     rr.volume = enclosedVolume(m);
