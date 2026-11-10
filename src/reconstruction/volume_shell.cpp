@@ -87,6 +87,41 @@ struct ShellCache {
 
 thread_local ShellCache gShellCache;
 
+struct StackedPair {
+    int a = -1;
+    int b = -1;
+    Vec3 axis = Vec3(0.0, 1.0, 0.0);
+};
+
+//detect control point pairs stacked on the same shell vertex or nearly along the same ray
+std::vector<StackedPair> stackedSites(const Region &reg, const std::vector<int> &ptVert, const Mesh &seed) {
+    std::vector<StackedPair> pairs;
+    const int np = static_cast<int>(reg.points.size());
+    if (np < 2 || seed.vertices.empty()) return pairs;
+
+    Vec3 cen = Vec3::Zero();
+    for (const auto &v : seed.vertices) cen += v;
+    cen /= static_cast<double>(seed.vertices.size());
+
+    for (int i = 0; i < np; ++i) {
+        for (int j = i + 1; j < np; ++j) {
+            bool sameVert = (ptVert[i] >= 0 && ptVert[i] == ptVert[j]);
+            Vec3 di = reg.points[i].position - cen;
+            Vec3 dj = reg.points[j].position - cen;
+            double li = di.norm();
+            double lj = dj.norm();
+            bool sameRay = (li > 1e-9 && lj > 1e-9 && (di / li).dot(dj / lj) > 0.985);
+            if (!sameVert && !sameRay) continue;
+
+            Vec3 diff = reg.points[j].position - reg.points[i].position;
+            double dl = diff.norm();
+            Vec3 ax = dl > 1e-9 ? Vec3(diff / dl) : (li > 1e-9 ? Vec3(di / li) : Vec3(0.0, 1.0, 0.0));
+            pairs.push_back({i, j, ax});
+        }
+    }
+    return pairs;
+}
+
 //average vertex normals with neighbors a few times so inflation doesnt crease sharp edges
 void smoothedNormals(Mesh &m, int passes) {
     computeNormals(m);
@@ -266,7 +301,8 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
             double denom = diff.squaredNorm();
             if (denom > 1e-18) {
                 double num = (prevR.array() * diff.array()).sum();
-                omega = std::clamp(-omega * num / denom, 0.0, 2.0);
+                //tightened clamp from [0, 2] to [0.1, 1.0] because over relaxation was folding contacts
+                omega = std::clamp(-omega * num / denom, 0.1, 1.0);
             }
         }
         prevR = curR;
