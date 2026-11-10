@@ -239,7 +239,17 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
 
     Eigen::MatrixXd baseRest = en.base * rest;
     const int iters = std::max(1, std::min(maxIters, 16));
+
+    //vector aitken dynamic under relaxation to stop active set contacts from bouncing
+    //https://en.wikipedia.org/wiki/Aitken%27s_delta-squared_process
+    Eigen::MatrixXd prevR = Eigen::MatrixXd::Zero(nv, 3);
+    bool havePrevR = false;
+    double omega = 1.0;
+
     for (int it = 0; it < iters; ++it) {
+        Eigen::MatrixXd curX(nv, 3);
+        for (int i = 0; i < nv; ++i) curX.row(i) = m.vertices[i].transpose();
+
         Eigen::MatrixXd rhs = baseRest;
         for (int i = 0; i < nv; ++i) rhs.row(i) += (1e-3 * en.mass[i]) * m.vertices[i].transpose();
         for (size_t k = 0; k < reg.points.size(); ++k) {
@@ -250,7 +260,20 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         }
 
         Eigen::MatrixXd sol = en.solve(rhs);
-        for (int i = 0; i < nv; ++i) m.vertices[i] = sol.row(i).transpose();
+        Eigen::MatrixXd curR = sol - curX;
+        if (havePrevR) {
+            Eigen::MatrixXd diff = curR - prevR;
+            double denom = diff.squaredNorm();
+            if (denom > 1e-18) {
+                double num = (prevR.array() * diff.array()).sum();
+                omega = std::clamp(-omega * num / denom, 0.0, 2.0);
+            }
+        }
+        prevR = curR;
+        havePrevR = true;
+
+        Eigen::MatrixXd blended = curX + omega * curR;
+        for (int i = 0; i < nv; ++i) m.vertices[i] = blended.row(i).transpose();
         projectVolumeContacts(m, contacts, targetVol, 8);
     }
 
