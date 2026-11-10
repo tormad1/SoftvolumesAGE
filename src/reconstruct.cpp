@@ -134,9 +134,11 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
 
     std::vector<Vec3> supportPts;
     ConstraintResiduals cr;
+    std::vector<Diagnostic> lastDiags;
     for (int pass = 0; pass < 4; ++pass) {
+        lastDiags.clear();
         m = detail::solveVolumeShell(reg, seed, reg.targetVolume, cfg.maxIterations, supportPts);
-        cr = measureRegion(reg, m, diags);
+        cr = measureRegion(reg, m, lastDiags);
         if (cr.maxBoneExposure <= 1e-3) break;
 
         detail::SurfaceIndex bvh(m);
@@ -164,6 +166,7 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         if (added == 0) break;
     }
 
+    diags.insert(diags.end(), lastDiags.begin(), lastDiags.end());
     rr.volume = enclosedVolume(m);
     rr.residuals = cr;
     rr.mesh = std::move(m);
