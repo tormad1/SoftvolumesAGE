@@ -116,6 +116,41 @@ ConstraintResiduals measureRegion(const Region &reg, const Mesh &m, std::vector<
     return cr;
 }
 
+//fit one region and refit with extra bone support contacts if bones poke out
+RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector<Diagnostic> &diags) {
+    RegionResult rr;
+    rr.id = reg.id;
+    Mesh m;
+    if (useBareBone(reg, m)) {
+        rr.volume = enclosedVolume(m);
+        rr.residuals = measureRegion(reg, m, diags);
+        rr.mesh = std::move(m);
+        return rr;
+    }
+
+    Mesh seed;
+    if (reg.bones.size() == 1 && !reg.bones[0].isDot()) seed = detail::inflateBoneSeed(reg.bones[0], reg.targetVolume, cfg.cellSize);
+    if (seed.faces.empty()) seed = seedFromGrid(reg, cfg.cellSize);
+
+    std::vector<Vec3> supportPts;
+    ConstraintResiduals cr;
+    for (int pass = 0; pass < 4; ++pass) {
+        m = detail::solveVolumeShell(reg, seed, reg.targetVolume, cfg.maxIterations, supportPts);
+        cr = measureRegion(reg, m, diags);
+        if (cr.maxBoneExposure <= 1e-3) break;
+
+        detail::SurfaceIndex bvh(m);
+        auto exposed = detail::exposedBonePoints(reg, bvh, 1e-4);
+        if (exposed.empty()) break;
+        for (const auto &ep : exposed) supportPts.push_back(ep.pt);
+    }
+
+    rr.volume = enclosedVolume(m);
+    rr.residuals = cr;
+    rr.mesh = std::move(m);
+    return rr;
+}
+
 }
 
 ReconstructionResult reconstruct(const ReconstructionRequest &request) {
@@ -123,22 +158,7 @@ ReconstructionResult reconstruct(const ReconstructionRequest &request) {
     res.diagnostics = validate(request);
     if (!res.ok()) return res;
 
-    for (const auto &reg : request.regions) {
-        RegionResult rr;
-        rr.id = reg.id;
-        Mesh m;
-        if (!useBareBone(reg, m)) {
-            Mesh seed;
-            if (reg.bones.size() == 1 && !reg.bones[0].isDot()) seed = detail::inflateBoneSeed(reg.bones[0], reg.targetVolume, request.settings.cellSize);
-            if (seed.faces.empty()) seed = seedFromGrid(reg, request.settings.cellSize);
-            m = detail::solveVolumeShell(reg, seed, reg.targetVolume, request.settings.maxIterations);
-        }
-        rr.volume = enclosedVolume(m);
-        rr.residuals = measureRegion(reg, m, res.diagnostics);
-        rr.mesh = std::move(m);
-        res.regions.push_back(std::move(rr));
-    }
-
+    for (const auto &reg : request.regions) res.regions.push_back(fitRegion(reg, request.settings, res.diagnostics));
     if (res.regions.size() == 1) res.exterior = res.regions[0].mesh;
     return res;
 }

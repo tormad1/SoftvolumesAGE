@@ -173,7 +173,7 @@ Mesh inflateBoneSeed(const Bone &bn, double targetVol, double cs) {
 }
 
 //sparse volume shell solver using SurfaceEnergy + active set contact projection
-Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters) {
+Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters, const std::vector<Vec3> &supportPts) {
     Mesh m = seed;
     if (m.vertices.empty() || m.faces.empty()) return m;
     const int nv = static_cast<int>(m.vertices.size());
@@ -181,25 +181,37 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
     Eigen::MatrixXd rest(nv, 3);
     for (int i = 0; i < nv; ++i) rest.row(i) = m.vertices[i].transpose();
 
-    //find closest shell vertex for each control point and build contact list
+    //find closest shell vertex for each control point and extra bone support contacts
     std::vector<int> ptVert(reg.points.size(), -1);
     std::vector<ShellContact> contacts;
-    contacts.reserve(reg.points.size());
-    for (size_t k = 0; k < reg.points.size(); ++k) {
+    contacts.reserve(reg.points.size() + supportPts.size());
+    auto nearestVert = [&](const Vec3 &pos) -> int {
         int best = -1;
         double bestD2 = std::numeric_limits<double>::infinity();
         for (int i = 0; i < nv; ++i) {
-            double d2 = (m.vertices[i] - reg.points[k].position).squaredNorm();
+            double d2 = (m.vertices[i] - pos).squaredNorm();
             if (d2 < bestD2) {
                 bestD2 = d2;
                 best = i;
             }
         }
+        return best;
+    };
+
+    for (size_t k = 0; k < reg.points.size(); ++k) {
+        int best = nearestVert(reg.points[k].position);
         ptVert[k] = best;
         if (best >= 0) {
             Vec3 n = (best < static_cast<int>(m.normals.size()) && m.normals[best].norm() > 1e-9) ? m.normals[best] : Vec3(0.0, 1.0, 0.0);
             bool hardPin = reg.points[k].tightness >= 1.0 - 1e-6;
             contacts.push_back({best, reg.points[k].position, n, hardPin});
+        }
+    }
+    for (const auto &sp : supportPts) {
+        int best = nearestVert(sp);
+        if (best >= 0) {
+            Vec3 n = (best < static_cast<int>(m.normals.size()) && m.normals[best].norm() > 1e-9) ? m.normals[best] : Vec3(0.0, 1.0, 0.0);
+            contacts.push_back({best, sp, n, false});
         }
     }
 
