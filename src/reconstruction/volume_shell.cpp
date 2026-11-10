@@ -122,6 +122,57 @@ std::vector<StackedPair> stackedSites(const Region &reg, const std::vector<int> 
     return pairs;
 }
 
+//spread stacked control points onto distinct neighbor vertices and align their contact directions
+void alignSites(const Region &reg, const Mesh &seed, std::vector<int> &ptVert, std::vector<ShellContact> &contacts) {
+    auto pairs = stackedSites(reg, ptVert, seed);
+    if (pairs.empty()) return;
+
+    const int nv = static_cast<int>(seed.vertices.size());
+    std::vector<std::vector<int>> adj(nv);
+    for (const auto &f : seed.faces) {
+        adj[f[0]].push_back(f[1]);
+        adj[f[0]].push_back(f[2]);
+        adj[f[1]].push_back(f[0]);
+        adj[f[1]].push_back(f[2]);
+        adj[f[2]].push_back(f[0]);
+        adj[f[2]].push_back(f[1]);
+    }
+
+    std::vector<unsigned char> used(nv, 0);
+    for (int vi : ptVert) {
+        if (vi >= 0 && vi < nv) used[vi] = 1;
+    }
+
+    for (const auto &pr : pairs) {
+        if (pr.a < 0 || pr.b < 0 || pr.a >= static_cast<int>(contacts.size()) || pr.b >= static_cast<int>(contacts.size())) continue;
+        //keep contact normals pointing along the shared pair direction so they dont twist
+        if (contacts[pr.a].normal.dot(pr.axis) < 0.0) contacts[pr.a].normal = -pr.axis;
+        else contacts[pr.a].normal = pr.axis;
+        if (contacts[pr.b].normal.dot(pr.axis) < 0.0) contacts[pr.b].normal = -pr.axis;
+        else contacts[pr.b].normal = pr.axis;
+
+        if (ptVert[pr.a] >= 0 && ptVert[pr.a] == ptVert[pr.b]) {
+            int moveIdx = (reg.points[pr.a].tightness >= reg.points[pr.b].tightness) ? pr.b : pr.a;
+            int shared = ptVert[moveIdx];
+            int bestNb = -1;
+            double bestD2 = std::numeric_limits<double>::infinity();
+            for (int nb : adj[shared]) {
+                if (used[nb]) continue;
+                double d2 = (seed.vertices[nb] - reg.points[moveIdx].position).squaredNorm();
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    bestNb = nb;
+                }
+            }
+            if (bestNb >= 0) {
+                used[bestNb] = 1;
+                ptVert[moveIdx] = bestNb;
+                contacts[moveIdx].vert = bestNb;
+            }
+        }
+    }
+}
+
 //average vertex normals with neighbors a few times so inflation doesnt crease sharp edges
 void smoothedNormals(Mesh &m, int passes) {
     computeNormals(m);
@@ -242,6 +293,8 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
             contacts.push_back({best, reg.points[k].position, n, hardPin});
         }
     }
+    alignSites(reg, m, ptVert, contacts);
+
     for (const auto &sp : supportPts) {
         int best = nearestVert(sp);
         if (best >= 0) {
