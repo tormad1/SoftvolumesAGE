@@ -107,9 +107,12 @@ ConstraintResiduals measureRegion(const Region &reg, const Mesh &m, std::vector<
                 cr.maxOutsidePoint = std::max(cr.maxOutsidePoint, sd);
             }
         }
+        auto exposed = detail::exposedBonePoints(reg, bvh, 1e-4);
+        for (const auto &ep : exposed) cr.maxBoneExposure = std::max(cr.maxBoneExposure, ep.depth);
     }
     if (cr.maxPinError > 1e-2) diags.push_back({"pin_miss", "hard pin point missed shell surface", reg.id, 0, false});
     if (cr.maxOutsidePoint > 1e-2) diags.push_back({"point_outside", "loose control point sits outside shell", reg.id, 0, false});
+    if (cr.maxBoneExposure > 1e-3) diags.push_back({"bone_exposed", "bone vertex pokes outside flesh shell", reg.id, 0, false});
     return cr;
 }
 

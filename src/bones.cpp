@@ -90,5 +90,18 @@ void fillInterior(Grid &grid) {
     }
 }
 
+//first pass coverage check: just tests bone vertices against the shell bvh
+std::vector<ExposedPoint> exposedBonePoints(const Region &reg, const SurfaceIndex &shellBvh, double tol) {
+    std::vector<ExposedPoint> out;
+    if (shellBvh.empty()) return out;
+    for (const auto &bn : reg.bones) {
+        for (const auto &v : bn.mesh.vertices) {
+            double sd = shellBvh.signedDistance(v);
+            if (sd > tol) out.push_back({v, sd});
+        }
+    }
+    return out;
+}
+
 }
 }

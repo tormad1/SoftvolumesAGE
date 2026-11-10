@@ -68,6 +68,13 @@ MeshCheck checkAndIndex(const Mesh &m, SurfaceIndex &out);
 //flood fill from outer boundary so sealed air pockets inside become negative too
 void fillInterior(Grid &grid);
 
+//find bone points poking outside the fitted flesh shell
+struct ExposedPoint {
+    Vec3 pt = Vec3::Zero();
+    double depth = 0.0;
+};
+std::vector<ExposedPoint> exposedBonePoints(const Region &reg, const SurfaceIndex &shellBvh, double tol);
+
 //isosurface extraction via marching tetrahedra
 Mesh extract(const Grid &grid, double iso = 0.0);
 
