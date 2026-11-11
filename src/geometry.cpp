@@ -4,6 +4,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -193,6 +195,49 @@ Mesh extract(const Grid &grid, double iso) {
 
     computeNormals(mesh);
     return mesh;
+}
+
+GuideSurface::GuideSurface(const Region &reg) {
+    for (const auto &bn : reg.bones) {
+        if (bn.isDot() && !bn.mesh.vertices.empty()) dots.push_back(bn.mesh.vertices.front());
+        else if (!bn.mesh.faces.empty()) meshes.emplace_back(bn.mesh);
+    }
+
+    auto findPt = [&](Id id, Vec3 &out) -> bool {
+        for (const auto &pt : reg.points) {
+            if (pt.id == id) {
+                out = pt.position;
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const auto &g : reg.guides) {
+        Vec3 a, b;
+        if (findPt(g.first, a) && findPt(g.second, b)) links.emplace_back(a, b - a);
+    }
+}
+
+//closest point across all dot bones, mesh bones, and guide segments
+//https://en.wikipedia.org/wiki/Distance_from_a_point_to_a_line
+Vec3 GuideSurface::closest(const Vec3 &p) const {
+    double bestD2 = std::numeric_limits<double>::infinity();
+    Vec3 best = Vec3::Zero();
+    auto check = [&](const Vec3 &cand) {
+        double d2 = (cand - p).squaredNorm();
+        if (d2 < bestD2) {
+            bestD2 = d2;
+            best = cand;
+        }
+    };
+    for (const auto &d : dots) check(d);
+    for (const auto &m : meshes) check(m.query(p).pt);
+    for (const auto &seg : links) {
+        double len2 = seg.second.squaredNorm();
+        double t = len2 > 1e-18 ? std::clamp((p - seg.first).dot(seg.second) / len2, 0.0, 1.0) : 0.0;
+        check(seg.first + t * seg.second);
+    }
+    return best;
 }
 
 }

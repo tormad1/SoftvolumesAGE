@@ -109,6 +109,16 @@ ConstraintResiduals measureRegion(const Region &reg, const Mesh &m, std::vector<
         }
         auto exposed = detail::exposedBonePoints(reg, bvh, 1e-4);
         for (const auto &ep : exposed) cr.maxBoneExposure = std::max(cr.maxBoneExposure, ep.depth);
+
+        //sample along guide links to make sure the shell actually covers bridge spans
+        detail::GuideSurface gs(reg);
+        for (const auto &seg : gs.links) {
+            for (int k = 1; k < 4; ++k) {
+                Vec3 sample = seg.first + (0.25 * k) * seg.second;
+                double sd = bvh.signedDistance(sample);
+                if (sd > 0.0) cr.maxOutsidePoint = std::max(cr.maxOutsidePoint, sd);
+            }
+        }
     }
     if (cr.maxPinError > 1e-2) diags.push_back({"pin_miss", "hard pin point missed shell surface", reg.id, 0, false});
     if (cr.maxOutsidePoint > 1e-2) diags.push_back({"point_outside", "loose control point sits outside shell", reg.id, 0, false});

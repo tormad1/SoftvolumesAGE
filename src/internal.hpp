@@ -75,6 +75,16 @@ struct ExposedPoint {
 };
 std::vector<ExposedPoint> exposedBonePoints(const Region &reg, const SurfaceIndex &shellBvh, double tol);
 
+//combined support geometry (dot bones, mesh bones, and guide link segments)
+struct GuideSurface {
+    std::vector<Vec3> dots;
+    std::vector<SurfaceIndex> meshes;
+    std::vector<std::pair<Vec3, Vec3>> links;
+
+    explicit GuideSurface(const Region &reg);
+    Vec3 closest(const Vec3 &p) const;
+};
+
 //isosurface extraction via marching tetrahedra
 Mesh extract(const Grid &grid, double iso = 0.0);
 
