@@ -78,6 +78,7 @@ Mesh seedFromGrid(const Region &reg, double cs) {
         }
     }
 
+    detail::hintExterior(g, reg.facingPoints, cs * 0.75);
     detail::fillInterior(g);
     detail::smoothGrid(g, 1);
     detail::disambiguateGrid(g, 0.0);

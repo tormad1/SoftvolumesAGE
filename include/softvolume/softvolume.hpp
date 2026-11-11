@@ -49,6 +49,7 @@ struct Region {
     std::vector<Bone> bones;
     std::vector<ControlPoint> points;
     std::vector<std::pair<Id, Id>> guides;
+    std::vector<Vec3> facingPoints;
     double targetVolume = 0.0;
 };
 

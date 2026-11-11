@@ -6,6 +6,38 @@
 
 namespace softvolume::detail {
 
+//carve small positive exterior tangent balls around facingPoints so narrow gaps stay open
+void hintExterior(Grid &g, const std::vector<Vec3> &facing, double rad) {
+    if (facing.empty() || g.values.empty() || rad <= 0.0) return;
+    const int nx = g.size.x();
+    const int ny = g.size.y();
+    const int nz = g.size.z();
+    const double invC = 1.0 / std::max(g.cell, 1e-12);
+
+    for (const auto &fp : facing) {
+        Vec3 rel = (fp - g.origin) * invC;
+        int span = static_cast<int>(std::ceil(rad * invC)) + 1;
+        int x0 = std::max(0, static_cast<int>(std::floor(rel.x())) - span);
+        int x1 = std::min(nx, static_cast<int>(std::ceil(rel.x())) + span);
+        int y0 = std::max(0, static_cast<int>(std::floor(rel.y())) - span);
+        int y1 = std::min(ny, static_cast<int>(std::ceil(rel.y())) + span);
+        int z0 = std::max(0, static_cast<int>(std::floor(rel.z())) - span);
+        int z1 = std::min(nz, static_cast<int>(std::ceil(rel.z())) + span);
+
+        for (int z = z0; z <= z1; ++z) {
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    double d = rad - (g.point(x, y, z) - fp).norm();
+                    if (d > 0.0) {
+                        int idx = g.index(x, y, z);
+                        g.values[idx] = std::max(g.values[idx], d);
+                    }
+                }
+            }
+        }
+    }
+}
+
 //3d separable [1 2 1]/4 binomial blur to soften blocky voxel steps before extraction
 //https://en.wikipedia.org/wiki/Binomial_coefficient
 //https://en.wikipedia.org/wiki/Gaussian_blur
