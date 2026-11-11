@@ -89,6 +89,7 @@ struct GuideSurface {
 Mesh extract(const Grid &grid, double iso = 0.0);
 
 //dual surface nets extraction (cleaner quad topology than marching tets)
+Vec3 gridPhaseOffset(int phase, double cs);
 void hintExterior(Grid &g, const std::vector<Vec3> &facing, double rad);
 void smoothGrid(Grid &g, int passes = 1);
 void disambiguateGrid(Grid &g, double iso = 0.0);

@@ -6,6 +6,14 @@
 
 namespace softvolume::detail {
 
+//4 half cell grid origin phases to dodge unlucky saddle alignments before shrinking cellSize
+Vec3 gridPhaseOffset(int phase, double cs) {
+    if (phase == 1) return Vec3(0.5 * cs, 0.0, 0.0);
+    if (phase == 2) return Vec3(0.0, 0.5 * cs, 0.0);
+    if (phase == 3) return Vec3(0.0, 0.0, 0.5 * cs);
+    return Vec3::Zero();
+}
+
 //carve small positive exterior tangent balls around facingPoints so narrow gaps stay open
 void hintExterior(Grid &g, const std::vector<Vec3> &facing, double rad) {
     if (facing.empty() || g.values.empty() || rad <= 0.0) return;
@@ -17,12 +25,13 @@ void hintExterior(Grid &g, const std::vector<Vec3> &facing, double rad) {
     for (const auto &fp : facing) {
         Vec3 rel = (fp - g.origin) * invC;
         int span = static_cast<int>(std::ceil(rad * invC)) + 1;
+        //fixed off by one upper bound clamp (was nx instead of nx - 1)
         int x0 = std::max(0, static_cast<int>(std::floor(rel.x())) - span);
-        int x1 = std::min(nx, static_cast<int>(std::ceil(rel.x())) + span);
+        int x1 = std::min(nx - 1, static_cast<int>(std::ceil(rel.x())) + span);
         int y0 = std::max(0, static_cast<int>(std::floor(rel.y())) - span);
-        int y1 = std::min(ny, static_cast<int>(std::ceil(rel.y())) + span);
+        int y1 = std::min(ny - 1, static_cast<int>(std::ceil(rel.y())) + span);
         int z0 = std::max(0, static_cast<int>(std::floor(rel.z())) - span);
-        int z1 = std::min(nz, static_cast<int>(std::ceil(rel.z())) + span);
+        int z1 = std::min(nz - 1, static_cast<int>(std::ceil(rel.z())) + span);
 
         for (int z = z0; z <= z1; ++z) {
             for (int y = y0; y <= y1; ++y) {
@@ -129,35 +138,41 @@ void disambiguateGrid(Grid &g, double iso) {
     const int cz = g.size.z() - 1;
     const double nudge = 1e-6 * std::max(g.cell, 1e-4);
 
-    for (int z = 0; z < cz; ++z) {
-        for (int y = 0; y < cy; ++y) {
-            for (int x = 0; x < cx; ++x) {
-                int cIdx[8];
-                int mask = 0;
-                for (int c = 0; c < 8; ++c) {
-                    cIdx[c] = g.index(x + (c & 1), y + ((c >> 1) & 1), z + ((c >> 2) & 1));
-                    if (g.values[cIdx[c]] < iso) mask |= (1 << c);
-                }
-                if (simpleCell[mask]) continue;
-
-                //flip whichever corner closest to iso makes the cell simple again
-                int bestC = -1;
-                double bestGap = 1e30;
-                for (int c = 0; c < 8; ++c) {
-                    int flipped = mask ^ (1 << c);
-                    if (!simpleCell[flipped]) continue;
-                    double gap = std::abs(g.values[cIdx[c]] - iso);
-                    if (gap < bestGap) {
-                        bestGap = gap;
-                        bestC = c;
+    //run multiple passes because flipping one corner can introduce a saddle in a neighbor cube
+    for (int pass = 0; pass < 4; ++pass) {
+        int fixes = 0;
+        for (int z = 0; z < cz; ++z) {
+            for (int y = 0; y < cy; ++y) {
+                for (int x = 0; x < cx; ++x) {
+                    int cIdx[8];
+                    int mask = 0;
+                    for (int c = 0; c < 8; ++c) {
+                        cIdx[c] = g.index(x + (c & 1), y + ((c >> 1) & 1), z + ((c >> 2) & 1));
+                        if (g.values[cIdx[c]] < iso) mask |= (1 << c);
                     }
-                }
-                if (bestC >= 0) {
-                    bool wasIn = (mask >> bestC) & 1;
-                    g.values[cIdx[bestC]] = wasIn ? (iso + nudge) : (iso - nudge);
+                    if (simpleCell[mask]) continue;
+
+                    //flip whichever corner closest to iso makes the cell simple again
+                    int bestC = -1;
+                    double bestGap = 1e30;
+                    for (int c = 0; c < 8; ++c) {
+                        int flipped = mask ^ (1 << c);
+                        if (!simpleCell[flipped]) continue;
+                        double gap = std::abs(g.values[cIdx[c]] - iso);
+                        if (gap < bestGap) {
+                            bestGap = gap;
+                            bestC = c;
+                        }
+                    }
+                    if (bestC >= 0) {
+                        bool wasIn = (mask >> bestC) & 1;
+                        g.values[cIdx[bestC]] = wasIn ? (iso + nudge) : (iso - nudge);
+                        fixes++;
+                    }
                 }
             }
         }
+        if (fixes == 0) break;
     }
 }
 

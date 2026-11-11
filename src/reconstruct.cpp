@@ -53,38 +53,44 @@ Mesh seedFromGrid(const Region &reg, double cs) {
     lo.array() -= pad;
     hi.array() += pad;
 
-    Vec3 szD = ((hi - lo) / cs).array().ceil() + 2.0;
+    Vec3 szD = ((hi - lo) / cs).array().ceil() + 3.0;
     detail::requireGrid("Region seed", szD, cs);
 
-    detail::Grid g;
-    g.cell = cs;
-    g.origin = lo;
-    g.size = szD.cast<int>();
-    g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
+    Mesh bestMesh;
+    //try 4 half cell origin phases so unlucky saddle hits can resolve without refining the grid
+    for (int phase = 0; phase < 4; ++phase) {
+        detail::Grid g;
+        g.cell = cs;
+        g.origin = lo + detail::gridPhaseOffset(phase, cs);
+        g.size = szD.cast<int>();
+        g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
 
-    for (int z = 0; z < g.size.z(); ++z) {
-        for (int y = 0; y < g.size.y(); ++y) {
-            for (int x = 0; x < g.size.x(); ++x) {
-                Vec3 p = g.point(x, y, z);
-                double d = 1e30;
-                for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
-                    const auto &bn = reg.bones[bi];
-                    double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - rad : boneBvhs[bi].signedDistance(p) - rad;
-                    d = std::min(d, bd);
+        for (int z = 0; z < g.size.z(); ++z) {
+            for (int y = 0; y < g.size.y(); ++y) {
+                for (int x = 0; x < g.size.x(); ++x) {
+                    Vec3 p = g.point(x, y, z);
+                    double d = 1e30;
+                    for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
+                        const auto &bn = reg.bones[bi];
+                        double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - rad : boneBvhs[bi].signedDistance(p) - rad;
+                        d = std::min(d, bd);
+                    }
+                    for (const auto &pt : reg.points) d = std::min(d, (p - pt.position).norm() - rad);
+                    g.values[g.index(x, y, z)] = d;
                 }
-                for (const auto &pt : reg.points) d = std::min(d, (p - pt.position).norm() - rad);
-                g.values[g.index(x, y, z)] = d;
             }
         }
-    }
 
-    detail::hintExterior(g, reg.facingPoints, cs * 0.75);
-    detail::fillInterior(g);
-    detail::smoothGrid(g, 1);
-    detail::disambiguateGrid(g, 0.0);
-    Mesh m = detail::extractSurfaceNets(g, 0.0);
-    detail::relaxMesh(m, 3, 0.3);
-    return m;
+        detail::hintExterior(g, reg.facingPoints, cs * 0.75);
+        detail::fillInterior(g);
+        detail::smoothGrid(g, 1);
+        detail::disambiguateGrid(g, 0.0);
+        Mesh m = detail::extractSurfaceNets(g, 0.0);
+        detail::relaxMesh(m, 3, 0.3);
+        if (detail::checkMesh(m).ok) return m;
+        if (bestMesh.faces.empty()) bestMesh = std::move(m);
+    }
+    return bestMesh;
 }
 
 //measure how well the fitted shell obeys mesh validity, volume target, pins, and loose point enclosure
