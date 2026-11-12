@@ -6,6 +6,11 @@
 
 namespace softvolume::detail {
 
+TopologyStudy &topologyStudy() {
+    static thread_local TopologyStudy st;
+    return st;
+}
+
 //4 half cell grid origin phases to dodge unlucky saddle alignments before shrinking cellSize
 Vec3 gridPhaseOffset(int phase, double cs) {
     if (phase == 1) return Vec3(0.5 * cs, 0.0, 0.0);
@@ -168,6 +173,7 @@ void disambiguateGrid(Grid &g, double iso) {
                         bool wasIn = (mask >> bestC) & 1;
                         g.values[cIdx[bestC]] = wasIn ? (iso + nudge) : (iso - nudge);
                         fixes++;
+                        topologyStudy().saddleFixes++;
                     }
                 }
             }

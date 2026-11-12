@@ -254,12 +254,16 @@ Mesh inflateBoneSeed(const Bone &bn, double targetVol, double cs) {
     if (targetVol > enclosedVolume(m)) matchVolume(m, targetVol, 8);
     computeNormals(m);
     //concave bones can fold when pushed along normals, bail out to voxel grid if invalid
-    if (!checkMesh(m).ok) return {};
+    if (!checkMesh(m).ok) {
+        topologyStudy().inflationFallbacks++;
+        return {};
+    }
     return m;
 }
 
 //sparse volume shell solver using SurfaceEnergy + active set contact projection
 Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters, const std::vector<Vec3> &supportPts) {
+    topologyStudy().shellSolves++;
     Mesh m = seed;
     if (m.vertices.empty() || m.faces.empty()) return m;
     const int nv = static_cast<int>(m.vertices.size());
