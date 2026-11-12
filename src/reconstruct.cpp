@@ -190,6 +190,115 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
     return rr;
 }
 
+void appendMesh(Mesh &dst, const Mesh &src) {
+    int base = static_cast<int>(dst.vertices.size());
+    dst.vertices.insert(dst.vertices.end(), src.vertices.begin(), src.vertices.end());
+    dst.normals.insert(dst.normals.end(), src.normals.begin(), src.normals.end());
+    for (const auto &f : src.faces) dst.faces.emplace_back(f[0] + base, f[1] + base, f[2] + base);
+}
+
+//capsule segment distance used to bridge joined regions in early exterior union
+//https://en.wikipedia.org/wiki/Capsule_(geometry)
+struct CapsuleBridge {
+    Vec3 a = Vec3::Zero();
+    Vec3 b = Vec3::Zero();
+    double rad = 0.05;
+
+    double dist(const Vec3 &p) const {
+        Vec3 ab = b - a;
+        double len2 = ab.squaredNorm();
+        double t = len2 > 1e-18 ? std::clamp((p - a).dot(ab) / len2, 0.0, 1.0) : 0.0;
+        return (p - (a + t * ab)).norm() - rad;
+    }
+};
+
+//early exterior assembly combining regions with explicit joins or auto joint bridges
+//note: autoJoinBones welds nearby fingers together into a mitten, prob gonna scrap auto joining (issue 10)
+void buildExterior(const ReconstructionRequest &req, ReconstructionResult &res) {
+    if (res.regions.empty()) return;
+    if (res.regions.size() == 1) {
+        res.exterior = res.regions[0].mesh;
+        return;
+    }
+
+    std::vector<CapsuleBridge> bridges;
+    auto findPointPos = [&](Id id, Vec3 &out) -> bool {
+        for (const auto &reg : req.regions) {
+            for (const auto &pt : reg.points) {
+                if (pt.id == id) {
+                    out = pt.position;
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    for (const auto &j : req.joins) {
+        Vec3 a, b;
+        if (findPointPos(j.first, a) && findPointPos(j.second, b)) bridges.push_back({a, b, std::max(j.radius, 1e-4)});
+    }
+
+    if (req.autoJoinBones) {
+        //hacky auto joint test: connect any two bones in different regions whose centers sit close
+        for (size_t i = 0; i < req.regions.size(); ++i) {
+            for (size_t j = i + 1; j < req.regions.size(); ++j) {
+                for (const auto &b0 : req.regions[i].bones) {
+                    if (b0.mesh.vertices.empty()) continue;
+                    for (const auto &b1 : req.regions[j].bones) {
+                        if (b1.mesh.vertices.empty()) continue;
+                        Vec3 p0 = b0.mesh.vertices.front();
+                        Vec3 p1 = b1.mesh.vertices.front();
+                        if ((p0 - p1).norm() < req.settings.cellSize * 4.0) bridges.push_back({p0, p1, req.settings.cellSize * 1.5});
+                    }
+                }
+            }
+        }
+    }
+
+    if (bridges.empty()) {
+        for (const auto &rr : res.regions) appendMesh(res.exterior, rr.mesh);
+        return;
+    }
+
+    //voxel union of all region shells + capsule bridges
+    Vec3 lo(1e30, 1e30, 1e30);
+    Vec3 hi(-1e30, -1e30, -1e30);
+    std::vector<detail::SurfaceIndex> bvhs;
+    for (const auto &rr : res.regions) {
+        for (const auto &v : rr.mesh.vertices) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); }
+        bvhs.emplace_back(rr.mesh);
+    }
+    double cs = req.settings.cellSize;
+    lo.array() -= cs * 3.0;
+    hi.array() += cs * 3.0;
+
+    Vec3 szD = ((hi - lo) / cs).array().ceil() + 2.0;
+    detail::requireGrid("Joined exterior", szD, cs);
+    detail::Grid g;
+    g.cell = cs;
+    g.origin = lo;
+    g.size = szD.cast<int>();
+    g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
+
+    for (int z = 0; z < g.size.z(); ++z) {
+        for (int y = 0; y < g.size.y(); ++y) {
+            for (int x = 0; x < g.size.x(); ++x) {
+                Vec3 p = g.point(x, y, z);
+                double d = 1e30;
+                for (const auto &bvh : bvhs) d = std::min(d, bvh.signedDistance(p));
+                for (const auto &br : bridges) d = std::min(d, br.dist(p));
+                g.values[g.index(x, y, z)] = d;
+            }
+        }
+    }
+
+    detail::fillInterior(g);
+    detail::disambiguateGrid(g, 0.0);
+    res.exterior = detail::extractSurfaceNets(g, 0.0);
+    detail::relaxMesh(res.exterior, 2, 0.25);
+}
+
 }
 
 ReconstructionResult reconstruct(const ReconstructionRequest &request) {
@@ -198,7 +307,7 @@ ReconstructionResult reconstruct(const ReconstructionRequest &request) {
     if (!res.ok()) return res;
 
     for (const auto &reg : request.regions) res.regions.push_back(fitRegion(reg, request.settings, res.diagnostics));
-    if (res.regions.size() == 1) res.exterior = res.regions[0].mesh;
+    buildExterior(request, res);
     return res;
 }
 

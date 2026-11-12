@@ -53,6 +53,12 @@ struct Region {
     double targetVolume = 0.0;
 };
 
+struct RegionConnection {
+    Id first = 0;
+    Id second = 0;
+    double radius = 0.05;
+};
+
 struct SolverSettings {
     double cellSize = 0.05;
     int maxIterations = 64;
@@ -60,6 +66,8 @@ struct SolverSettings {
 
 struct ReconstructionRequest {
     std::vector<Region> regions;
+    std::vector<RegionConnection> joins;
+    bool autoJoinBones = false;
     SolverSettings settings;
 };
 
