@@ -115,6 +115,17 @@ static void scanExposedTri(const Vec3 &a, const Vec3 &b, const Vec3 &c, const Su
     Vec3 m01 = 0.5 * (a + b);
     Vec3 m12 = 0.5 * (b + c);
     Vec3 m20 = 0.5 * (c + a);
+
+    //test the 3 edge midpoints first so protruding edges get caught right away without 4 child calls
+    double s01 = shellBvh.signedDistance(m01);
+    double s12 = shellBvh.signedDistance(m12);
+    double s20 = shellBvh.signedDistance(m20);
+    bool hitMid = false;
+    if (s01 > tol) { out.push_back({m01, s01}); hitMid = true; }
+    if (s12 > tol) { out.push_back({m12, s12}); hitMid = true; }
+    if (s20 > tol) { out.push_back({m20, s20}); hitMid = true; }
+    if (hitMid) return;
+
     scanExposedTri(a, m01, m20, shellBvh, tol, depth + 1, budget, out);
     scanExposedTri(m01, b, m12, shellBvh, tol, depth + 1, budget, out);
     scanExposedTri(m20, m12, c, shellBvh, tol, depth + 1, budget, out);
