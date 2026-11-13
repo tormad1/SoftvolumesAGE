@@ -79,6 +79,18 @@ struct Diagnostic {
     bool error = true;
 };
 
+enum class FitRetry {
+    None,
+    ClosePins,
+    FinerGrid,
+};
+
+struct FitWork {
+    int passes = 0;
+    int retries = 0;
+    FitRetry lastRetry = FitRetry::None;
+};
+
 struct ConstraintResiduals {
     double volumeError = 0.0;
     double maxPinError = 0.0;
@@ -92,6 +104,7 @@ struct RegionResult {
     Mesh mesh;
     double volume = 0.0;
     ConstraintResiduals residuals;
+    FitWork work;
 };
 
 struct ReconstructionResult {

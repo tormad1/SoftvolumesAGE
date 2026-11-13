@@ -152,40 +152,54 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
     std::vector<Vec3> supportPts;
     ConstraintResiduals cr;
     std::vector<Diagnostic> lastDiags;
-    for (int pass = 0; pass < 4; ++pass) {
-        lastDiags.clear();
-        m = detail::solveVolumeShell(reg, seed, reg.targetVolume, cfg.maxIterations, supportPts);
-        cr = measureRegion(reg, m, lastDiags);
-        if (cr.maxBoneExposure <= 1e-3) break;
+    FitWork work;
+    auto runPasses = [&](const Mesh &curSeed, bool softenPins, double cs) {
+        for (int pass = 0; pass < 4; ++pass) {
+            work.passes++;
+            lastDiags.clear();
+            m = detail::solveVolumeShell(reg, curSeed, reg.targetVolume, cfg.maxIterations, supportPts, softenPins, cs * 1.5);
+            cr = measureRegion(reg, m, lastDiags);
+            if (cr.maxBoneExposure <= 1e-3) break;
 
-        detail::SurfaceIndex bvh(m);
-        auto exposed = detail::exposedBonePoints(reg, bvh, 1e-4);
-        if (exposed.empty()) break;
+            detail::SurfaceIndex bvh(m);
+            auto exposed = detail::exposedBonePoints(reg, bvh, 1e-4);
+            if (exposed.empty()) break;
 
-        //sort deepest exposed bone points first, dedupe nearby ones, and cap per pass
-        std::sort(exposed.begin(), exposed.end(), [](const detail::ExposedPoint &a, const detail::ExposedPoint &b) { return a.depth > b.depth; });
-        double minGap2 = (0.5 * cfg.cellSize) * (0.5 * cfg.cellSize);
-        int added = 0;
-        for (const auto &ep : exposed) {
-            if (added >= 24) break;
-            bool dup = false;
-            for (const auto &old : supportPts) {
-                if ((old - ep.pt).squaredNorm() < minGap2) {
-                    dup = true;
-                    break;
+            //sort deepest exposed bone points first, dedupe nearby ones, and cap per pass
+            std::sort(exposed.begin(), exposed.end(), [](const detail::ExposedPoint &a, const detail::ExposedPoint &b) { return a.depth > b.depth; });
+            double minGap2 = (0.5 * cs) * (0.5 * cs);
+            int added = 0;
+            for (const auto &ep : exposed) {
+                if (added >= 24) break;
+                bool dup = false;
+                for (const auto &old : supportPts) {
+                    if ((old - ep.pt).squaredNorm() < minGap2) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    supportPts.push_back(ep.pt);
+                    added++;
                 }
             }
-            if (!dup) {
-                supportPts.push_back(ep.pt);
-                added++;
-            }
+            if (added == 0) break;
         }
-        if (added == 0) break;
+    };
+
+    runPasses(seed, false, cfg.cellSize);
+
+    //if 2 hard pins sat too close and folded the mesh or missed, retry with nearby pins softened
+    if ((!cr.meshValid || cr.maxPinError > 1e-2) && detail::hasClosePins(reg, cfg.cellSize * 1.5)) {
+        work.retries++;
+        work.lastRetry = FitRetry::ClosePins;
+        runPasses(seed, true, cfg.cellSize);
     }
 
     diags.insert(diags.end(), lastDiags.begin(), lastDiags.end());
     rr.volume = enclosedVolume(m);
     rr.residuals = cr;
+    rr.work = work;
     rr.mesh = std::move(m);
     return rr;
 }

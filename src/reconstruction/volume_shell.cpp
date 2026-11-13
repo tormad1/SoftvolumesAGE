@@ -231,12 +231,15 @@ void refineMesh(Mesh &m) {
 
 }
 
-//check if any control point pair sits closer than minGap where pins might fold shared edges
+//check if any two hard pinned control points sit closer than minGap where they can fold shared edges
+//fixed from last commit: ignore loose points since only stiff pins fight over a shared edge
 bool hasClosePins(const Region &reg, double minGap) {
     if (reg.points.size() < 2 || minGap <= 0.0) return false;
     double gap2 = minGap * minGap;
     for (size_t i = 0; i < reg.points.size(); ++i) {
+        if (reg.points[i].tightness < 0.95) continue;
         for (size_t j = i + 1; j < reg.points.size(); ++j) {
+            if (reg.points[j].tightness < 0.95) continue;
             if ((reg.points[i].position - reg.points[j].position).squaredNorm() < gap2) return true;
         }
     }
@@ -274,11 +277,25 @@ Mesh inflateBoneSeed(const Bone &bn, double targetVol, double cs) {
 }
 
 //sparse volume shell solver using SurfaceEnergy + active set contact projection
-Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters, const std::vector<Vec3> &supportPts) {
+Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters, const std::vector<Vec3> &supportPts, bool reduceNearbyPins, double minPinGap) {
     topologyStudy().shellSolves++;
     Mesh m = seed;
     if (m.vertices.empty() || m.faces.empty()) return m;
     const int nv = static_cast<int>(m.vertices.size());
+
+    //when retrying close pins soften the second pin in any pair closer than minPinGap
+    std::vector<double> effTight(reg.points.size(), 0.0);
+    for (size_t k = 0; k < reg.points.size(); ++k) effTight[k] = reg.points[k].tightness;
+    if (reduceNearbyPins && minPinGap > 0.0) {
+        double gap2 = minPinGap * minPinGap;
+        for (size_t i = 0; i < reg.points.size(); ++i) {
+            if (effTight[i] < 0.95) continue;
+            for (size_t j = i + 1; j < reg.points.size(); ++j) {
+                if (effTight[j] < 0.95) continue;
+                if ((reg.points[i].position - reg.points[j].position).squaredNorm() < gap2) effTight[j] = 0.92;
+            }
+        }
+    }
 
     Eigen::MatrixXd rest(nv, 3);
     for (int i = 0; i < nv; ++i) rest.row(i) = m.vertices[i].transpose();
@@ -305,7 +322,7 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         ptVert[k] = best;
         if (best >= 0) {
             Vec3 n = (best < static_cast<int>(m.normals.size()) && m.normals[best].norm() > 1e-9) ? m.normals[best] : Vec3(0.0, 1.0, 0.0);
-            bool hardPin = reg.points[k].tightness >= 1.0 - 1e-6;
+            bool hardPin = effTight[k] >= 1.0 - 1e-6;
             contacts.push_back({best, reg.points[k].position, n, hardPin});
         }
     }
@@ -332,7 +349,7 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
     for (size_t k = 0; k < reg.points.size(); ++k) {
         int vi = ptVert[k];
         if (vi < 0) continue;
-        double ks = tightnessStiff(reg.points[k].tightness);
+        double ks = tightnessStiff(effTight[k]);
         if (ks > 0.0) extra[vi] += ks * std::max(en.mass[vi], 1e-6);
     }
 
@@ -351,6 +368,7 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
     double omega = 1.0;
 
     for (int it = 0; it < iters; ++it) {
+        topologyStudy().shellIters++;
         Eigen::MatrixXd curX(nv, 3);
         for (int i = 0; i < nv; ++i) curX.row(i) = m.vertices[i].transpose();
 
@@ -359,7 +377,7 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         for (size_t k = 0; k < reg.points.size(); ++k) {
             int vi = ptVert[k];
             if (vi < 0) continue;
-            double ks = tightnessStiff(reg.points[k].tightness);
+            double ks = tightnessStiff(effTight[k]);
             if (ks > 0.0) rhs.row(vi) += (ks * std::max(en.mass[vi], 1e-6)) * reg.points[k].position.transpose();
         }
 
