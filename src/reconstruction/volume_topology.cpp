@@ -195,12 +195,13 @@ Mesh extractSurfaceNets(const Grid &g, double iso) {
     const int cx = nx - 1;
     const int cy = ny - 1;
     const int cz = nz - 1;
-    auto cellId = [&](int x, int y, int z) -> int { return x + cx * (y + cy * z); };
+    //use size_t indexing so large grids never overflow signed 32 bit int multiplication
+    auto cellId = [&](int x, int y, int z) -> size_t { return static_cast<size_t>(x) + static_cast<size_t>(cx) * (static_cast<size_t>(y) + static_cast<size_t>(cy) * static_cast<size_t>(z)); };
 
     //12 edges of a unit cube indexed by corner bits (dx + 2*dy + 4*dz)
     static constexpr int cubeEdges[12][2] = { {0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7} };
 
-    std::vector<int> cellVert(static_cast<size_t>(cx) * cy * cz, -1);
+    std::vector<int> cellVert(static_cast<size_t>(cx) * static_cast<size_t>(cy) * static_cast<size_t>(cz), -1);
 
     //pass 1: average all sign changing edge crossings inside each active cube
     for (int z = 0; z < cz; ++z) {
