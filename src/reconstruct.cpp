@@ -196,6 +196,22 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         runPasses(seed, true, cfg.cellSize);
     }
 
+    //if mesh still folds or pins miss, try half cell size grid once within grid memory budget
+    if (!cr.meshValid || cr.maxPinError > 1e-2 || cr.maxOutsidePoint > 1e-2) {
+        double fineCs = 0.5 * cfg.cellSize;
+        try {
+            Mesh fineSeed = seedFromGrid(reg, fineCs);
+            if (!fineSeed.faces.empty()) {
+                work.retries++;
+                work.lastRetry = FitRetry::FinerGrid;
+                supportPts.clear();
+                runPasses(fineSeed, false, fineCs);
+            }
+        } catch (const std::length_error &) {
+            lastDiags.push_back({"grid_budget_retry", "finer grid retry skipped because it exceeded memory budget", reg.id, 0, false});
+        }
+    }
+
     diags.insert(diags.end(), lastDiags.begin(), lastDiags.end());
     rr.volume = enclosedVolume(m);
     rr.residuals = cr;
