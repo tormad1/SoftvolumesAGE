@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <limits>
 #include <stdexcept>
 
@@ -148,7 +147,6 @@ std::vector<ExposedPoint> exposedBonePoints(const Region &reg, const SurfaceInde
             scanExposedTri(bn.mesh.vertices[f[0]], bn.mesh.vertices[f[1]], bn.mesh.vertices[f[2]], shellBvh, tol, 0, budget, out);
         }
     }
-    if (!out.empty()) std::fprintf(stderr, "debug exposedBonePoints found %zu hits\n", out.size());
     return out;
 }
 
