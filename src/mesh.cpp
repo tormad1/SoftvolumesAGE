@@ -472,6 +472,17 @@ bool SurfaceIndex::intersectsSelf() const {
     return false;
 }
 
+//returns true if all 3 corners sit flush within tol on the exact same shell face
+bool SurfaceIndex::withinFace(const Vec3 &a, const Vec3 &b, const Vec3 &c, double tol) const {
+    if (empty()) return false;
+    ClosestHit ha = query(a);
+    if (ha.face < 0 || ha.dist > tol) return false;
+    ClosestHit hb = query(b);
+    if (hb.face != ha.face || hb.dist > tol) return false;
+    ClosestHit hc = query(c);
+    return hc.face == ha.face && hc.dist <= tol;
+}
+
 MeshCheck checkAndIndex(const Mesh &m, SurfaceIndex &out) {
     MeshCheck chk = checkTopology(m);
     if (!chk.ok) return chk;

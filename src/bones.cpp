@@ -94,7 +94,10 @@ void fillInterior(Grid &grid) {
 
 //recursive triangle subdivision to catch bone face middles poking out of curved hollows
 //https://en.wikipedia.org/wiki/Subdivision_surface
-static void scanExposedTri(const Vec3 &a, const Vec3 &b, const Vec3 &c, const SurfaceIndex &shellBvh, double tol, int depth, std::vector<ExposedPoint> &out) {
+static void scanExposedTri(const Vec3 &a, const Vec3 &b, const Vec3 &c, const SurfaceIndex &shellBvh, double tol, int depth, int &budget, std::vector<ExposedPoint> &out) {
+    if (budget <= 0) return;
+    budget--;
+
     Vec3 cen = (a + b + c) / 3.0;
     double sd = shellBvh.signedDistance(cen);
     if (sd > tol) {
@@ -105,15 +108,17 @@ static void scanExposedTri(const Vec3 &a, const Vec3 &b, const Vec3 &c, const Su
     double rad = std::max({(a - cen).norm(), (b - cen).norm(), (c - cen).norm()});
     //if centroid is deeper inside than triangle radius, whole triangle is safely inside
     if (-sd > rad + tol) return;
-    if (depth >= 10 || rad <= tol) return;
+    //stop splitting when a bone face sits flush and coplanar with a shell triangle
+    if (shellBvh.withinFace(a, b, c, tol * 2.0)) return;
+    if (depth >= 6 || rad <= tol) return;
 
     Vec3 m01 = 0.5 * (a + b);
     Vec3 m12 = 0.5 * (b + c);
     Vec3 m20 = 0.5 * (c + a);
-    scanExposedTri(a, m01, m20, shellBvh, tol, depth + 1, out);
-    scanExposedTri(m01, b, m12, shellBvh, tol, depth + 1, out);
-    scanExposedTri(m20, m12, c, shellBvh, tol, depth + 1, out);
-    scanExposedTri(m01, m12, m20, shellBvh, tol, depth + 1, out);
+    scanExposedTri(a, m01, m20, shellBvh, tol, depth + 1, budget, out);
+    scanExposedTri(m01, b, m12, shellBvh, tol, depth + 1, budget, out);
+    scanExposedTri(m20, m12, c, shellBvh, tol, depth + 1, budget, out);
+    scanExposedTri(m01, m12, m20, shellBvh, tol, depth + 1, budget, out);
 }
 
 //find bone vertices and face patches poking outside the fitted flesh shell
@@ -128,7 +133,8 @@ std::vector<ExposedPoint> exposedBonePoints(const Region &reg, const SurfaceInde
         const int nv = static_cast<int>(bn.mesh.vertices.size());
         for (const auto &f : bn.mesh.faces) {
             if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= nv || f[1] >= nv || f[2] >= nv) continue;
-            scanExposedTri(bn.mesh.vertices[f[0]], bn.mesh.vertices[f[1]], bn.mesh.vertices[f[2]], shellBvh, tol, 0, out);
+            int budget = 64;
+            scanExposedTri(bn.mesh.vertices[f[0]], bn.mesh.vertices[f[1]], bn.mesh.vertices[f[2]], shellBvh, tol, 0, budget, out);
         }
     }
     if (!out.empty()) std::fprintf(stderr, "debug exposedBonePoints found %zu hits\n", out.size());

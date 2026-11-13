@@ -51,6 +51,7 @@ public:
     bool inside(const Vec3 &p) const;
     bool insideByWinding(const Vec3 &p) const;
     bool intersectsSelf() const;
+    bool withinFace(const Vec3 &a, const Vec3 &b, const Vec3 &c, double tol) const;
     double unsignedDistance(const Vec3 &p) const;
     double signedDistance(const Vec3 &p) const;
 
