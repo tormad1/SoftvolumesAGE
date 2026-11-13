@@ -231,6 +231,18 @@ void refineMesh(Mesh &m) {
 
 }
 
+//check if any control point pair sits closer than minGap where pins might fold shared edges
+bool hasClosePins(const Region &reg, double minGap) {
+    if (reg.points.size() < 2 || minGap <= 0.0) return false;
+    double gap2 = minGap * minGap;
+    for (size_t i = 0; i < reg.points.size(); ++i) {
+        for (size_t j = i + 1; j < reg.points.size(); ++j) {
+            if ((reg.points[i].position - reg.points[j].position).squaredNorm() < gap2) return true;
+        }
+    }
+    return false;
+}
+
 //inflate a single closed mesh bone outward to make a cleaner starting shell than voxels
 Mesh inflateBoneSeed(const Bone &bn, double targetVol, double cs) {
     Mesh m = solidSupport(bn);
