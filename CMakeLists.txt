@@ -6,6 +6,7 @@ add_library(softvolume_core STATIC
   src/bones.cpp
   src/geometry.cpp
   src/reconstruct.cpp
+  src/support_volume.cpp
   src/reconstruction/volume_topology.cpp
   src/reconstruction/volume_constraints.cpp
   src/reconstruction/volume_shell.cpp
