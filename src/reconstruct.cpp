@@ -212,6 +212,16 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         }
     }
 
+    if (cfg.settleIterations > 0 && (!cr.meshValid || cr.maxPinError > 1e-3 || cr.volumeError > 0.01)) {
+        SettlingResult sr = resumeFit(reg, m, cfg);
+        if (sr.residuals.meshValid || !cr.meshValid) {
+            m = std::move(sr.mesh);
+            cr = sr.residuals;
+            lastDiags.clear();
+            cr = measureRegion(reg, m, lastDiags);
+        }
+    }
+
     diags.insert(diags.end(), lastDiags.begin(), lastDiags.end());
     rr.volume = enclosedVolume(m);
     rr.residuals = cr;
@@ -339,6 +349,40 @@ ReconstructionResult reconstruct(const ReconstructionRequest &request) {
     for (const auto &reg : request.regions) res.regions.push_back(fitRegion(reg, request.settings, res.diagnostics));
     buildExterior(request, res);
     return res;
+}
+
+//continue settling an existing shell mesh without rebuilding the voxel seed from scratch
+SettlingResult resumeFit(const Region &reg, const Mesh &startMesh, const SolverSettings &settings) {
+    SettlingResult out;
+    out.mesh = startMesh;
+    if (out.mesh.vertices.empty() || out.mesh.faces.empty()) return out;
+
+    int extraIters = settings.settleIterations > 0 ? settings.settleIterations : settings.maxIterations;
+    int chunk = std::max(4, std::min(extraIters, 16));
+    std::vector<Vec3> supportPts;
+    std::vector<Diagnostic> scratch;
+
+    while (out.iterationsRun < extraIters) {
+        int step = std::min(chunk, extraIters - out.iterationsRun);
+        out.mesh = detail::solveVolumeShell(reg, out.mesh, reg.targetVolume, step, supportPts, false, settings.cellSize * 1.5);
+        out.iterationsRun += step;
+        scratch.clear();
+        out.residuals = measureRegion(reg, out.mesh, scratch);
+
+        if (out.residuals.meshValid && out.residuals.maxPinError <= 1e-3 && out.residuals.maxBoneExposure <= 1e-3 && out.residuals.volumeError <= 0.01) {
+            out.converged = true;
+            break;
+        }
+        detail::SurfaceIndex bvh(out.mesh);
+        auto exposed = detail::exposedBonePoints(reg, bvh, 1e-4);
+        int added = 0;
+        for (const auto &ep : exposed) {
+            if (added >= 16) break;
+            supportPts.push_back(ep.pt);
+            added++;
+        }
+    }
+    return out;
 }
 
 }

@@ -62,6 +62,7 @@ struct RegionConnection {
 struct SolverSettings {
     double cellSize = 0.05;
     int maxIterations = 64;
+    int settleIterations = 0;
 };
 
 struct ReconstructionRequest {
@@ -114,10 +115,18 @@ struct ReconstructionResult {
     bool ok() const;
 };
 
+struct SettlingResult {
+    Mesh mesh;
+    ConstraintResiduals residuals;
+    int iterationsRun = 0;
+    bool converged = false;
+};
+
 double enclosedVolume(const Mesh &mesh);
 BoneAnchor attachBoneAnchor(const Bone &bone, const Vec3 &point);
 Vec3 evaluateBoneAnchor(const Bone &bone, const BoneAnchor &anchor);
 std::vector<Diagnostic> validate(const ReconstructionRequest &request);
 ReconstructionResult reconstruct(const ReconstructionRequest &request);
+SettlingResult resumeFit(const Region &reg, const Mesh &startMesh, const SolverSettings &settings);
 
 }
