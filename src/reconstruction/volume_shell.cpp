@@ -400,7 +400,8 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         projectVolumeContacts(m, contacts, targetVol, 8);
 
         //smooth local volume transfer weight so displaced flesh bulges near contacts first
-        if (volLock.transport >= 0.0 && targetVol > 0.0) {
+        //fixed divide by zero when default transport == 0
+        if (volLock.transport > 1e-12 && targetVol > 0.0) {
             double invT = 1.0 / volLock.transport;
             std::vector<Vec3> gV = volumeGradient(m);
             double err = targetVol - signedVolumeRaw(m);

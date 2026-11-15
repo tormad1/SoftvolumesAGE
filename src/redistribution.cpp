@@ -60,6 +60,7 @@ std::vector<double> surfacePathDistances(const Mesh &m, const std::vector<int> &
     while (!pq.empty()) {
         auto [d, u] = pq.top();
         pq.pop();
+        if (d > dist[u]) continue;
         for (const auto &nb : adj[u]) {
             double nd = d + nb.second;
             if (nd < dist[nb.first]) {
