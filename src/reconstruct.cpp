@@ -157,7 +157,7 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         for (int pass = 0; pass < 4; ++pass) {
             work.passes++;
             lastDiags.clear();
-            m = detail::solveVolumeShell(reg, curSeed, reg.targetVolume, cfg.maxIterations, supportPts, softenPins, cs * 1.5);
+            m = detail::solveVolumeShell(reg, curSeed, reg.targetVolume, cfg.maxIterations, supportPts, softenPins, cs * 1.5, cfg.volume);
             cr = measureRegion(reg, m, lastDiags);
             if (cr.maxBoneExposure <= 1e-3) break;
 

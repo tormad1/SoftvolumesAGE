@@ -59,10 +59,16 @@ struct RegionConnection {
     double radius = 0.05;
 };
 
+struct VolumeLock {
+    double transport = 0.0;
+    bool implicitFlow = false;
+};
+
 struct SolverSettings {
     double cellSize = 0.05;
     int maxIterations = 64;
     int settleIterations = 0;
+    VolumeLock volume;
 };
 
 struct ReconstructionRequest {

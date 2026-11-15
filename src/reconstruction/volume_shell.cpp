@@ -277,7 +277,7 @@ Mesh inflateBoneSeed(const Bone &bn, double targetVol, double cs) {
 }
 
 //sparse volume shell solver using SurfaceEnergy + active set contact projection
-Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters, const std::vector<Vec3> &supportPts, bool reduceNearbyPins, double minPinGap) {
+Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters, const std::vector<Vec3> &supportPts, bool reduceNearbyPins, double minPinGap, VolumeLock volLock) {
     topologyStudy().shellSolves++;
     Mesh m = seed;
     if (m.vertices.empty() || m.faces.empty()) return m;
@@ -398,6 +398,25 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         Eigen::MatrixXd blended = curX + omega * curR;
         for (int i = 0; i < nv; ++i) m.vertices[i] = blended.row(i).transpose();
         projectVolumeContacts(m, contacts, targetVol, 8);
+
+        //smooth local volume transfer weight so displaced flesh bulges near contacts first
+        if (volLock.transport >= 0.0 && targetVol > 0.0) {
+            double invT = 1.0 / volLock.transport;
+            std::vector<Vec3> gV = volumeGradient(m);
+            double err = targetVol - signedVolumeRaw(m);
+            if (std::abs(err) > 1e-6 * std::max(targetVol, 1.0)) {
+                Eigen::VectorXd wt = Eigen::VectorXd::Ones(nv);
+                for (const auto &c : contacts) {
+                    if (c.vert >= 0 && c.vert < nv) wt[c.vert] += invT;
+                }
+                double denomV = 0.0;
+                for (int i = 0; i < nv; ++i) denomV += wt[i] * gV[i].squaredNorm();
+                if (denomV > 1e-18) {
+                    double lam = 0.5 * err / denomV;
+                    for (int i = 0; i < nv; ++i) m.vertices[i] += (lam * wt[i]) * gV[i];
+                }
+            }
+        }
     }
 
     computeNormals(m);

@@ -113,6 +113,6 @@ void matchVolume(Mesh &m, double targetVol, int iters = 12);
 //deform a seed shell around bones and control points while keeping target volume
 bool hasClosePins(const Region &reg, double minGap);
 Mesh inflateBoneSeed(const Bone &bn, double targetVol, double cs);
-Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters, const std::vector<Vec3> &supportPts = {}, bool reduceNearbyPins = false, double minPinGap = 0.0);
+Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters, const std::vector<Vec3> &supportPts = {}, bool reduceNearbyPins = false, double minPinGap = 0.0, VolumeLock volLock = {});
 
 }
