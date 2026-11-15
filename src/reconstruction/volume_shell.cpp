@@ -1,5 +1,6 @@
 #include "internal.hpp"
 #include "reconstruction/solid_support.hpp"
+#include "reconstruction/surface_flow.hpp"
 #include "reconstruction/surface_metric.hpp"
 #include "reconstruction/volume_constraints.hpp"
 
@@ -402,13 +403,23 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         //smooth local volume transfer weight so displaced flesh bulges near contacts first
         //fixed divide by zero when default transport == 0
         if (volLock.transport > 1e-12 && targetVol > 0.0) {
-            double invT = 1.0 / volLock.transport;
             std::vector<Vec3> gV = volumeGradient(m);
             double err = targetVol - signedVolumeRaw(m);
             if (std::abs(err) > 1e-6 * std::max(targetVol, 1.0)) {
                 Eigen::VectorXd wt = Eigen::VectorXd::Ones(nv);
-                for (const auto &c : contacts) {
-                    if (c.vert >= 0 && c.vert < nv) wt[c.vert] += invT;
+                if (volLock.implicitFlow) {
+                    Eigen::VectorXd src = Eigen::VectorXd::Zero(nv);
+                    for (const auto &c : contacts) {
+                        if (c.vert >= 0 && c.vert < nv) src[c.vert] += 1.0;
+                    }
+                    SurfaceMetric curSm = SurfaceMetric::build(m);
+                    SurfaceFlow flow;
+                    if (flow.init(curSm, volLock.transport)) wt = flow.diffuse(src).cwiseMax(0.05);
+                } else {
+                    double invT = 1.0 / volLock.transport;
+                    for (const auto &c : contacts) {
+                        if (c.vert >= 0 && c.vert < nv) wt[c.vert] += invT;
+                    }
                 }
                 double denomV = 0.0;
                 for (int i = 0; i < nv; ++i) denomV += wt[i] * gV[i].squaredNorm();
