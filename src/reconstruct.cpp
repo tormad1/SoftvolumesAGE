@@ -279,23 +279,6 @@ void buildExterior(const ReconstructionRequest &req, ReconstructionResult &res) 
         if (findPointPos(j.first, a) && findPointPos(j.second, b)) bridges.push_back({a, b, std::max(j.radius, 1e-4)});
     }
 
-    if (req.autoJoinBones) {
-        //hacky auto joint test: connect any two bones in different regions whose centers sit close
-        for (size_t i = 0; i < req.regions.size(); ++i) {
-            for (size_t j = i + 1; j < req.regions.size(); ++j) {
-                for (const auto &b0 : req.regions[i].bones) {
-                    if (b0.mesh.vertices.empty()) continue;
-                    for (const auto &b1 : req.regions[j].bones) {
-                        if (b1.mesh.vertices.empty()) continue;
-                        Vec3 p0 = b0.mesh.vertices.front();
-                        Vec3 p1 = b1.mesh.vertices.front();
-                        if ((p0 - p1).norm() < req.settings.cellSize * 4.0) bridges.push_back({p0, p1, req.settings.cellSize * 1.5});
-                    }
-                }
-            }
-        }
-    }
-
     if (bridges.empty()) {
         for (const auto &rr : res.regions) appendMesh(res.exterior, rr.mesh);
         return;

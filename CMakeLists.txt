@@ -5,6 +5,7 @@ add_library(softvolume_core STATIC
   src/mesh.cpp
   src/bones.cpp
   src/geometry.cpp
+  src/couplings.cpp
   src/reconstruct.cpp
   src/support_volume.cpp
   src/redistribution.cpp

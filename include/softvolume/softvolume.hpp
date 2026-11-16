@@ -51,12 +51,18 @@ struct Region {
     std::vector<std::pair<Id, Id>> guides;
     std::vector<Vec3> facingPoints;
     double targetVolume = 0.0;
+    bool modular = false;
 };
 
 struct RegionConnection {
     Id first = 0;
     Id second = 0;
     double radius = 0.05;
+};
+
+struct PointCoupling {
+    Id first = 0;
+    Id second = 0;
 };
 
 struct VolumeLock {
@@ -74,7 +80,7 @@ struct SolverSettings {
 struct ReconstructionRequest {
     std::vector<Region> regions;
     std::vector<RegionConnection> joins;
-    bool autoJoinBones = false;
+    std::vector<PointCoupling> couplings;
     SolverSettings settings;
 };
 
