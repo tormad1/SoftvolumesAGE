@@ -178,18 +178,34 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
     g.size = szD.cast<int>();
     g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
 
+    const double barrier = 0.6 * cs;
     for (int z = 0; z < g.size.z(); ++z) {
         for (int y = 0; y < g.size.y(); ++y) {
             for (int x = 0; x < g.size.x(); ++x) {
                 Vec3 p = g.point(x, y, z);
-                double d = 1e30;
+                double d1 = 1e30;
+                double d2 = 1e30;
                 for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
                     const auto &bn = reg.bones[bi];
                     double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - rad : bvhs[bi].signedDistance(p) - rad;
-                    d = std::min(d, bd);
+                    if (bd < d1) {
+                        d2 = d1;
+                        d1 = bd;
+                    } else if (bd < d2) {
+                        d2 = bd;
+                    }
                 }
-                for (const auto &s : seams) d = std::min(d, segDist(p, s.anchor, s.site) - rad * 0.75);
+                double seamD = 1e30;
+                for (const auto &s : seams) seamD = std::min(seamD, segDist(p, s.anchor, s.site) - rad * 0.75);
+
+                double d = std::min(d1, seamD);
                 for (const auto &pt : reg.points) d = std::min(d, (p - pt.position).norm() - rad);
+
+                //voronoi bisector barrier keeps competing unjoined bones from webbing together
+                //https://en.wikipedia.org/wiki/Voronoi_diagram
+                if (reg.bones.size() >= 2 && d < 0.0 && seamD > 0.0 && (d2 - d1) < barrier) {
+                    d = std::max(d, 0.5 * (barrier - (d2 - d1)));
+                }
                 g.values[g.index(x, y, z)] = d;
             }
         }
