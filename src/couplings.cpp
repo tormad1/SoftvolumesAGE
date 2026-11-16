@@ -1,7 +1,10 @@
 #include <softvolume/couplings.hpp>
+#include "internal.hpp"
+#include "grid_budget.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <unordered_map>
 
@@ -137,4 +140,62 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
     return out;
 }
 
+namespace detail {
+
+static double segDist(const Vec3 &p, const Vec3 &a, const Vec3 &b) {
+    Vec3 ab = b - a;
+    double len2 = ab.squaredNorm();
+    double t = len2 > 1e-18 ? std::clamp((p - a).dot(ab) / len2, 0.0, 1.0) : 0.0;
+    return (p - (a + t * ab)).norm();
+}
+
+//sample per bone distances and explicit coupling seam segments onto a padded grid
+Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, double cs, int phase) {
+    Vec3 lo(1e30, 1e30, 1e30);
+    Vec3 hi(-1e30, -1e30, -1e30);
+    auto grow = [&](const Vec3 &v) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); };
+
+    std::vector<SurfaceIndex> bvhs;
+    bvhs.reserve(reg.bones.size());
+    for (const auto &bn : reg.bones) {
+        for (const auto &v : bn.mesh.vertices) grow(v);
+        bvhs.emplace_back(bn.isDot() ? Mesh{} : bn.mesh);
+    }
+    for (const auto &pt : reg.points) grow(pt.position);
+    for (const auto &s : seams) { grow(s.anchor); grow(s.site); }
+
+    double rad = std::max(cs * 1.8, 0.05);
+    double pad = rad + cs * 3.0;
+    lo.array() -= pad;
+    hi.array() += pad;
+
+    Vec3 szD = ((hi - lo) / cs).array().ceil() + 3.0;
+    requireGrid("Assembly sample", szD, cs);
+
+    Grid g;
+    g.cell = cs;
+    g.origin = lo + gridPhaseOffset(phase, cs);
+    g.size = szD.cast<int>();
+    g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
+
+    for (int z = 0; z < g.size.z(); ++z) {
+        for (int y = 0; y < g.size.y(); ++y) {
+            for (int x = 0; x < g.size.x(); ++x) {
+                Vec3 p = g.point(x, y, z);
+                double d = 1e30;
+                for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
+                    const auto &bn = reg.bones[bi];
+                    double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - rad : bvhs[bi].signedDistance(p) - rad;
+                    d = std::min(d, bd);
+                }
+                for (const auto &s : seams) d = std::min(d, segDist(p, s.anchor, s.site) - rad * 0.75);
+                for (const auto &pt : reg.points) d = std::min(d, (p - pt.position).norm() - rad);
+                g.values[g.index(x, y, z)] = d;
+            }
+        }
+    }
+    return g;
+}
+
+}
 }

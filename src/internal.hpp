@@ -98,6 +98,14 @@ struct GuideSurface {
     Vec3 closest(const Vec3 &p) const;
 };
 
+struct SeamSegment {
+    Vec3 anchor = Vec3::Zero();
+    Vec3 site = Vec3::Zero();
+};
+
+//sample a multi bone coupled assembly onto a voxel grid tracking per bone distances and seam segments
+Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, double cs, int phase = 0);
+
 //isosurface extraction via marching tetrahedra
 Mesh extract(const Grid &grid, double iso = 0.0);
 
