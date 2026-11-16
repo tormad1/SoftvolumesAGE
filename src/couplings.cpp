@@ -74,6 +74,8 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
     for (int r : roots) {
         CoupledGroup grp;
         grp.regionIndices = compMap[r];
+        //sort regions by id so assembled group id and point averaging stay deterministic
+        std::sort(grp.regionIndices.begin(), grp.regionIndices.end(), [&](int a, int b) { return req.regions[a].id < req.regions[b].id; });
         Region &asmReg = grp.assembled;
         asmReg.id = req.regions[grp.regionIndices.front()].id;
 
@@ -109,7 +111,9 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
         }
 
         for (int ar : aliasRoots) {
-            const auto &members = aliasSets[ar];
+            auto &members = aliasSets[ar];
+            //sort alias members by point id so representative id and float sum never depend on input order
+            std::sort(members.begin(), members.end(), [&](int a, int b) { return allPts[a].id < allPts[b].id; });
             Vec3 avg = Vec3::Zero();
             double maxT = 0.0;
             for (int idx : members) {
@@ -125,6 +129,7 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
             merged.tightness = maxT;
             asmReg.points.push_back(merged);
         }
+        std::sort(asmReg.points.begin(), asmReg.points.end(), [](const ControlPoint &a, const ControlPoint &b) { return a.id < b.id; });
 
         out.groups.push_back(std::move(grp));
     }
