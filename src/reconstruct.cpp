@@ -1,6 +1,7 @@
 #include "internal.hpp"
 #include "grid_budget.hpp"
 #include "reconstruction/solid_support.hpp"
+#include <softvolume/couplings.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -329,7 +330,16 @@ ReconstructionResult reconstruct(const ReconstructionRequest &request) {
     res.diagnostics = validate(request);
     if (!res.ok()) return res;
 
-    for (const auto &reg : request.regions) res.regions.push_back(fitRegion(reg, request.settings, res.diagnostics));
+    CouplingLayout layout = resolveCouplings(request);
+    res.diagnostics.insert(res.diagnostics.end(), layout.diagnostics.begin(), layout.diagnostics.end());
+    if (!res.ok()) return res;
+
+    for (const auto &grp : layout.groups) {
+        if (grp.maxAliasGap > 1e-3) {
+            res.diagnostics.push_back({"coupling_alias_gap", "coupled control points did not coincide, averaged their positions", grp.assembled.id, 0, false});
+        }
+        res.regions.push_back(fitRegion(grp.assembled, request.settings, res.diagnostics));
+    }
     buildExterior(request, res);
     return res;
 }
