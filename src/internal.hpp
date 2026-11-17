@@ -103,9 +103,15 @@ struct SeamSegment {
     Vec3 site = Vec3::Zero();
 };
 
+//per voxel nearest bone ownership recorded during assembly sampling so unjoined branches can be cut cleanly
+struct BranchSamples {
+    std::vector<int> owner;
+    std::vector<double> secondGap;
+};
+
 //sample a multi bone coupled assembly onto a voxel grid tracking per bone distances and seam segments
 std::vector<Vec3> freeControls(const Region &reg, double tol);
-Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, double cs, int phase = 0);
+Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, double cs, int phase = 0, BranchSamples *branches = nullptr);
 
 //isosurface extraction via marching tetrahedra
 Mesh extract(const Grid &grid, double iso = 0.0);

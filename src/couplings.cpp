@@ -197,7 +197,7 @@ static double spreadControls(const Vec3 &p, const std::vector<Vec3> &freePts, co
 }
 
 //sample per bone distances and explicit coupling seam segments onto a padded grid
-Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, double cs, int phase) {
+Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, double cs, int phase, BranchSamples *branches) {
     Vec3 lo(1e30, 1e30, 1e30);
     Vec3 hi(-1e30, -1e30, -1e30);
     auto grow = [&](const Vec3 &v) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); };
@@ -223,7 +223,12 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
     g.cell = cs;
     g.origin = lo + gridPhaseOffset(phase, cs);
     g.size = szD.cast<int>();
-    g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
+    const size_t total = static_cast<size_t>(g.size.prod());
+    g.values.resize(total, 1.0);
+    if (branches) {
+        branches->owner.assign(total, -1);
+        branches->secondGap.assign(total, 1e30);
+    }
 
     std::vector<Vec3> freePts = freeControls(reg, cs * 0.25);
     std::vector<Vec3> freeAnchors;
@@ -236,6 +241,7 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
         for (int y = 0; y < g.size.y(); ++y) {
             for (int x = 0; x < g.size.x(); ++x) {
                 Vec3 p = g.point(x, y, z);
+                int bestBone = -1;
                 double d1 = 1e30;
                 double d2 = 1e30;
                 for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
@@ -244,6 +250,7 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
                     if (bd < d1) {
                         d2 = d1;
                         d1 = bd;
+                        bestBone = static_cast<int>(bi);
                     } else if (bd < d2) {
                         d2 = bd;
                     }
@@ -259,7 +266,12 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
                 if (reg.bones.size() >= 2 && d < 0.0 && seamD > 0.0 && (d2 - d1) < barrier) {
                     d = std::max(d, 0.5 * (barrier - (d2 - d1)));
                 }
-                g.values[g.index(x, y, z)] = d;
+                int idx = g.index(x, y, z);
+                g.values[idx] = d;
+                if (branches) {
+                    branches->owner[idx] = bestBone;
+                    branches->secondGap[idx] = d2 - d1;
+                }
             }
         }
     }
