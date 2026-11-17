@@ -100,9 +100,26 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
         //group coupled aliases inside this component so coupled points share an averaged target
         Dsu ptDsu(static_cast<int>(allPts.size()));
         for (const auto &vc : validCouplings) {
+            if (vc.first == vc.second) {
+                out.diagnostics.push_back({"self_coupling", "coupling links a point id to itself", asmReg.id, vc.first, false});
+                continue;
+            }
             auto ia = localIdx.find(vc.first);
             auto ib = localIdx.find(vc.second);
             if (ia != localIdx.end() && ib != localIdx.end()) ptDsu.unite(ia->second, ib->second);
+        }
+
+        //guard against combined targetVolume overflowing double or sitting below solid bone sum
+        if (!std::isfinite(asmReg.targetVolume)) {
+            out.diagnostics.push_back({"coupled_volume_overflow", "summed targetVolume across coupled group overflowed", asmReg.id, 0, true});
+        } else if (asmReg.targetVolume > 0.0) {
+            double boneVol = 0.0;
+            for (const auto &bn : asmReg.bones) {
+                if (!bn.isDot() && !bn.mesh.faces.empty()) boneVol += enclosedVolume(bn.mesh);
+            }
+            if (asmReg.targetVolume + 1e-9 < boneVol) {
+                out.diagnostics.push_back({"coupled_volume_small", "coupled targetVolume is smaller than enclosed bone volume", asmReg.id, 0, false});
+            }
         }
 
         std::unordered_map<int, std::vector<int>> aliasSets;
