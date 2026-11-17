@@ -286,6 +286,13 @@ void buildExterior(const ReconstructionRequest &req, ReconstructionResult &res) 
 
     if (bridges.empty()) {
         for (const auto &rr : res.regions) appendMesh(res.exterior, rr.mesh);
+        bool anyModular = false;
+        for (const auto &reg : req.regions) {
+            if (reg.modular) anyModular = true;
+        }
+        if (anyModular && detail::SurfaceIndex(res.exterior).intersectsSelf()) {
+            res.diagnostics.push_back({"module_contact", "independent modular flesh volumes overlap while keeping separate volume targets", 0, 0, false});
+        }
         return;
     }
 
