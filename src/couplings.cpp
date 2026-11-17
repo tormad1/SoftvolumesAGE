@@ -231,7 +231,8 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
     GuideSurface gs(reg);
     for (const auto &fp : freePts) freeAnchors.push_back(gs.closest(fp));
 
-    const double barrier = 0.6 * cs;
+    //trying a wider barrier wall to stop diagonal webbing on bent fingers
+    const double barrier = 1.8 * cs;
     for (int z = 0; z < g.size.z(); ++z) {
         for (int y = 0; y < g.size.y(); ++y) {
             for (int x = 0; x < g.size.x(); ++x) {
