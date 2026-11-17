@@ -65,6 +65,11 @@ struct PointCoupling {
     Id second = 0;
 };
 
+enum class StressReference {
+    Surface,
+    Displacement,
+};
+
 struct VolumeLock {
     double transport = 0.0;
     bool implicitFlow = false;
@@ -75,6 +80,7 @@ struct SolverSettings {
     int maxIterations = 64;
     int settleIterations = 0;
     VolumeLock volume;
+    StressReference stressReference = StressReference::Surface;
     bool useControlSpread = true;
 };
 

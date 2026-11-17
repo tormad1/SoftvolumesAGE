@@ -278,7 +278,7 @@ Mesh inflateBoneSeed(const Bone &bn, double targetVol, double cs) {
 }
 
 //sparse volume shell solver using SurfaceEnergy + active set contact projection
-Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters, const std::vector<Vec3> &supportPts, bool reduceNearbyPins, double minPinGap, VolumeLock volLock) {
+Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int maxIters, const std::vector<Vec3> &supportPts, bool reduceNearbyPins, double minPinGap, VolumeLock volLock, StressReference stressRef) {
     topologyStudy().shellSolves++;
     Mesh m = seed;
     if (m.vertices.empty() || m.faces.empty()) return m;
@@ -359,7 +359,8 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         return m;
     }
 
-    Eigen::MatrixXd baseRest = en.base * rest;
+    //Surface mode minimizes absolute surface curvature; Displacement mode preserves rest seed detail
+    Eigen::MatrixXd baseRest = (stressRef == StressReference::Displacement) ? Eigen::MatrixXd(en.base * rest) : Eigen::MatrixXd::Zero(nv, 3);
     const int iters = std::max(1, std::min(maxIters, 16));
 
     //vector aitken dynamic under relaxation to stop active set contacts from bouncing

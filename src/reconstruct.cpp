@@ -61,23 +61,27 @@ Mesh seedFromGrid(const Region &reg, double cs) {
     //try 4 half cell origin phases so unlucky saddle hits can resolve without refining the grid
     for (int phase = 0; phase < 4; ++phase) {
         detail::Grid g;
-        g.cell = cs;
-        g.origin = lo + detail::gridPhaseOffset(phase, cs);
-        g.size = szD.cast<int>();
-        g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
+        if (reg.bones.size() > 1) {
+            g = detail::sampleAssembly(reg, {}, cs, phase);
+        } else {
+            g.cell = cs;
+            g.origin = lo + detail::gridPhaseOffset(phase, cs);
+            g.size = szD.cast<int>();
+            g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
 
-        for (int z = 0; z < g.size.z(); ++z) {
-            for (int y = 0; y < g.size.y(); ++y) {
-                for (int x = 0; x < g.size.x(); ++x) {
-                    Vec3 p = g.point(x, y, z);
-                    double d = 1e30;
-                    for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
-                        const auto &bn = reg.bones[bi];
-                        double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - rad : boneBvhs[bi].signedDistance(p) - rad;
-                        d = std::min(d, bd);
+            for (int z = 0; z < g.size.z(); ++z) {
+                for (int y = 0; y < g.size.y(); ++y) {
+                    for (int x = 0; x < g.size.x(); ++x) {
+                        Vec3 p = g.point(x, y, z);
+                        double d = 1e30;
+                        for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
+                            const auto &bn = reg.bones[bi];
+                            double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - rad : boneBvhs[bi].signedDistance(p) - rad;
+                            d = std::min(d, bd);
+                        }
+                        for (const auto &pt : reg.points) d = std::min(d, (p - pt.position).norm() - rad);
+                        g.values[g.index(x, y, z)] = d;
                     }
-                    for (const auto &pt : reg.points) d = std::min(d, (p - pt.position).norm() - rad);
-                    g.values[g.index(x, y, z)] = d;
                 }
             }
         }
@@ -158,7 +162,7 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         for (int pass = 0; pass < 4; ++pass) {
             work.passes++;
             lastDiags.clear();
-            m = detail::solveVolumeShell(reg, curSeed, reg.targetVolume, cfg.maxIterations, supportPts, softenPins, cs * 1.5, cfg.volume);
+            m = detail::solveVolumeShell(reg, curSeed, reg.targetVolume, cfg.maxIterations, supportPts, softenPins, cs * 1.5, cfg.volume, cfg.stressReference);
             cr = measureRegion(reg, m, lastDiags);
             if (cr.maxBoneExposure <= 1e-3) break;
 
