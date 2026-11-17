@@ -149,6 +149,36 @@ static double segDist(const Vec3 &p, const Vec3 &a, const Vec3 &b) {
     return (p - (a + t * ab)).norm();
 }
 
+//collect control points that sit outside the bone solids so they drive one sided flesh pads
+std::vector<Vec3> freeControls(const Region &reg, double tol) {
+    std::vector<SurfaceIndex> bvhs;
+    for (const auto &bn : reg.bones) {
+        if (!bn.isDot() && !bn.mesh.faces.empty()) bvhs.emplace_back(bn.mesh);
+    }
+    std::vector<Vec3> out;
+    for (const auto &pt : reg.points) {
+        bool covered = false;
+        for (const auto &bvh : bvhs) {
+            if (bvh.signedDistance(pt.position) <= tol) {
+                covered = true;
+                break;
+            }
+        }
+        if (!covered) out.push_back(pt.position);
+    }
+    return out;
+}
+
+//swell grid on the side of each free control point toward its nearest bone anchor without puffing the bare side
+static double spreadControls(const Vec3 &p, const std::vector<Vec3> &freePts, const std::vector<Vec3> &anchors, double rad) {
+    double best = 1e30;
+    for (size_t i = 0; i < freePts.size(); ++i) {
+        double d = segDist(p, anchors[i], freePts[i]) - rad;
+        best = std::min(best, d);
+    }
+    return best;
+}
+
 //sample per bone distances and explicit coupling seam segments onto a padded grid
 Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, double cs, int phase) {
     Vec3 lo(1e30, 1e30, 1e30);
@@ -178,6 +208,12 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
     g.size = szD.cast<int>();
     g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
 
+    std::vector<Vec3> freePts = freeControls(reg, cs * 0.25);
+    std::vector<Vec3> freeAnchors;
+    freeAnchors.reserve(freePts.size());
+    GuideSurface gs(reg);
+    for (const auto &fp : freePts) freeAnchors.push_back(gs.closest(fp));
+
     const double barrier = 0.6 * cs;
     for (int z = 0; z < g.size.z(); ++z) {
         for (int y = 0; y < g.size.y(); ++y) {
@@ -187,7 +223,7 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
                 double d2 = 1e30;
                 for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
                     const auto &bn = reg.bones[bi];
-                    double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - rad : bvhs[bi].signedDistance(p) - rad;
+                    double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - rad : bvhs[bi].signedDistance(p) - rad * 0.35;
                     if (bd < d1) {
                         d2 = d1;
                         d1 = bd;
@@ -199,7 +235,7 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
                 for (const auto &s : seams) seamD = std::min(seamD, segDist(p, s.anchor, s.site) - rad * 0.75);
 
                 double d = std::min(d1, seamD);
-                for (const auto &pt : reg.points) d = std::min(d, (p - pt.position).norm() - rad);
+                d = std::min(d, spreadControls(p, freePts, freeAnchors, rad));
 
                 //voronoi bisector barrier keeps competing unjoined bones from webbing together
                 //https://en.wikipedia.org/wiki/Voronoi_diagram

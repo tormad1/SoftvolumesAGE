@@ -75,6 +75,7 @@ struct SolverSettings {
     int maxIterations = 64;
     int settleIterations = 0;
     VolumeLock volume;
+    bool useControlSpread = true;
 };
 
 struct ReconstructionRequest {

@@ -104,6 +104,7 @@ struct SeamSegment {
 };
 
 //sample a multi bone coupled assembly onto a voxel grid tracking per bone distances and seam segments
+std::vector<Vec3> freeControls(const Region &reg, double tol);
 Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, double cs, int phase = 0);
 
 //isosurface extraction via marching tetrahedra
