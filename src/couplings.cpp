@@ -159,13 +159,6 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
 
 namespace detail {
 
-static double segDist(const Vec3 &p, const Vec3 &a, const Vec3 &b) {
-    Vec3 ab = b - a;
-    double len2 = ab.squaredNorm();
-    double t = len2 > 1e-18 ? std::clamp((p - a).dot(ab) / len2, 0.0, 1.0) : 0.0;
-    return (p - (a + t * ab)).norm();
-}
-
 //collect control points that sit outside the bone solids so they drive one sided flesh pads
 std::vector<Vec3> freeControls(const Region &reg, double tol) {
     std::vector<SurfaceIndex> bvhs;
@@ -190,7 +183,7 @@ std::vector<Vec3> freeControls(const Region &reg, double tol) {
 static double spreadControls(const Vec3 &p, const std::vector<Vec3> &freePts, const std::vector<Vec3> &anchors, double rad) {
     double best = 1e30;
     for (size_t i = 0; i < freePts.size(); ++i) {
-        double d = segDist(p, anchors[i], freePts[i]) - rad;
+        double d = pointSegmentDist(p, anchors[i], freePts[i]) - rad;
         best = std::min(best, d);
     }
     return best;
@@ -256,7 +249,7 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
                     }
                 }
                 double seamD = 1e30;
-                for (const auto &s : seams) seamD = std::min(seamD, segDist(p, s.anchor, s.site) - rad * 0.75);
+                for (const auto &s : seams) seamD = std::min(seamD, pointSegmentDist(p, s.anchor, s.site) - rad * 0.75);
 
                 double d = std::min(d1, seamD);
                 d = std::min(d, spreadControls(p, freePts, freeAnchors, rad));

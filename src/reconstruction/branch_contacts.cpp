@@ -103,13 +103,6 @@ std::vector<BranchPatch> findBranchPatches(const Grid &g, const BranchSamples &b
     return patches;
 }
 
-static double distToSeg(const Vec3 &p, const Vec3 &a, const Vec3 &b) {
-    Vec3 ab = b - a;
-    double len2 = ab.squaredNorm();
-    double t = len2 > 1e-18 ? std::clamp((p - a).dot(ab) / len2, 0.0, 1.0) : 0.0;
-    return (p - (a + t * ab)).norm();
-}
-
 //cut every multi bone contact patch that does not touch an explicit coupling seam
 void separateBranches(Grid &g, const BranchSamples &bs, const std::vector<SeamSegment> &seams, double cs) {
     auto patches = findBranchPatches(g, bs);
@@ -127,7 +120,7 @@ void separateBranches(Grid &g, const BranchSamples &bs, const std::vector<SeamSe
             int z = idx / (nx * ny);
             Vec3 p = g.point(x, y, z);
             for (const auto &s : seams) {
-                if (distToSeg(p, s.anchor, s.site) <= seamTol) {
+                if (pointSegmentDist(p, s.anchor, s.site) <= seamTol) {
                     joinedBySeam = true;
                     break;
                 }

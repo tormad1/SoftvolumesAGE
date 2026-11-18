@@ -1,6 +1,7 @@
 #pragma once
 
 #include "softvolume/softvolume.hpp"
+#include <algorithm>
 #include <memory>
 #include <string>
 
@@ -89,6 +90,13 @@ struct ExposedPoint {
 std::vector<ExposedPoint> exposedBonePoints(const Region &reg, const SurfaceIndex &shellBvh, double tol);
 
 //combined support geometry (dot bones, mesh bones, and guide link segments)
+inline double pointSegmentDist(const Vec3 &p, const Vec3 &a, const Vec3 &b) {
+    Vec3 ab = b - a;
+    double len2 = ab.squaredNorm();
+    double t = len2 > 1e-18 ? std::clamp((p - a).dot(ab) / len2, 0.0, 1.0) : 0.0;
+    return (p - (a + t * ab)).norm();
+}
+
 struct GuideSurface {
     std::vector<Vec3> dots;
     std::vector<SurfaceIndex> meshes;
