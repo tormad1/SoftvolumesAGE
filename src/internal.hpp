@@ -109,6 +109,14 @@ struct BranchSamples {
     std::vector<double> secondGap;
 };
 
+struct BranchPatch {
+    int boneA = -1;
+    int boneB = -1;
+    std::vector<int> voxels;
+};
+
+std::vector<BranchPatch> findBranchPatches(const Grid &g, const BranchSamples &bs);
+
 //sample a multi bone coupled assembly onto a voxel grid tracking per bone distances and seam segments
 std::vector<Vec3> freeControls(const Region &reg, double tol);
 Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, double cs, int phase = 0, BranchSamples *branches = nullptr);
