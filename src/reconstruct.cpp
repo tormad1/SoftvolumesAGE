@@ -39,6 +39,11 @@ bool useBareBone(const Region &reg, Mesh &out) {
 
 //build a rough bounding capsule grid around bones and points to seed surface nets
 Mesh seedFromGrid(const Region &reg, double cs) {
+    if (reg.bones.size() == 1 && reg.bones[0].isDot() && reg.points.empty() && !reg.bones[0].mesh.vertices.empty()) {
+        double rad = reg.targetVolume > 0.0 ? std::cbrt((3.0 * reg.targetVolume) / (4.0 * 3.141592653589793)) : std::max(cs * 2.0, 0.06);
+        return detail::extractDotCentered(reg.bones[0].mesh.vertices.front(), rad, cs);
+    }
+
     Vec3 lo(1e30, 1e30, 1e30);
     Vec3 hi(-1e30, -1e30, -1e30);
     auto grow = [&](const Vec3 &v) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); };
@@ -419,6 +424,8 @@ ReconstructionResult reconstructInFrame(const ReconstructionRequest &req, const 
     res = reconstruct(local);
     auto mapMesh = [&](Mesh &m) {
         for (auto &v : m.vertices) v = frame.toWorld(v);
+        //fixed forgotten normal rotation when mapping local meshes back to world frame
+        for (auto &n : m.normals) n = frame.rotation * n;
     };
     for (auto &rr : res.regions) {
         mapMesh(rr.mesh);

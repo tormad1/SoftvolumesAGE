@@ -357,4 +357,28 @@ void matchVolume(Mesh &m, double targetVol, int iters) {
     }
 }
 
+//extract an isolated dot sphere centered at local zero then translate so big world coords stay exact
+Mesh extractDotCentered(const Vec3 &center, double rad, double cs) {
+    double pad = rad + cs * 3.0;
+    int dim = std::max(4, static_cast<int>(std::ceil((2.0 * pad) / cs)) + 2);
+    Grid g;
+    g.cell = cs;
+    g.origin = Vec3(-0.5 * (dim - 1) * cs, -0.5 * (dim - 1) * cs, -0.5 * (dim - 1) * cs);
+    g.size = Eigen::Vector3i(dim, dim, dim);
+    g.values.resize(static_cast<size_t>(dim) * static_cast<size_t>(dim) * static_cast<size_t>(dim), 1.0);
+
+    for (int z = 0; z < dim; ++z) {
+        for (int y = 0; y < dim; ++y) {
+            for (int x = 0; x < dim; ++x) {
+                g.values[g.index(x, y, z)] = g.point(x, y, z).norm() - rad;
+            }
+        }
+    }
+    Mesh m = extractSurfaceNets(g, 0.0);
+    relaxMesh(m, 3, 0.3);
+    for (auto &v : m.vertices) v += center;
+    computeNormals(m);
+    return m;
+}
+
 }

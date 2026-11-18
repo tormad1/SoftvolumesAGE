@@ -134,6 +134,7 @@ void disambiguateGrid(Grid &g, double iso = 0.0);
 Mesh extractSurfaceNets(const Grid &g, double iso = 0.0);
 void relaxMesh(Mesh &m, int iters = 4, double lambda = 0.35);
 void matchVolume(Mesh &m, double targetVol, int iters = 12);
+Mesh extractDotCentered(const Vec3 &center, double rad, double cs);
 
 //deform a seed shell around bones and control points while keeping target volume
 bool hasClosePins(const Region &reg, double minGap);
