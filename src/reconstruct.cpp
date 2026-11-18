@@ -62,7 +62,10 @@ Mesh seedFromGrid(const Region &reg, double cs) {
     for (int phase = 0; phase < 4; ++phase) {
         detail::Grid g;
         if (reg.bones.size() > 1) {
-            g = detail::sampleAssembly(reg, {}, cs, phase);
+            detail::BranchSamples bs;
+            g = detail::sampleAssembly(reg, {}, cs, phase, &bs);
+            detail::separateBranches(g, bs, {}, cs);
+            detail::seedControlSpans(g, reg, cs);
         } else {
             g.cell = cs;
             g.origin = lo + detail::gridPhaseOffset(phase, cs);

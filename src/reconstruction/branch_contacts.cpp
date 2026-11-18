@@ -87,7 +87,8 @@ std::vector<BranchPatch> findBranchPatches(const Grid &g, const BranchSamples &b
                                 int nx0 = cx + dx;
                                 if (nx0 < 0 || nx0 >= nx) continue;
                                 int nb = g.index(nx0, ny0, nz0);
-                                if (isBorder[nb] && !seen[nb]) {
+                                //fixed patch leak: only group border voxels belonging to the same bone pair
+                                if (isBorder[nb] && !seen[nb] && pairAt[nb] == pairAt[start]) {
                                     seen[nb] = 1;
                                     q.push(nb);
                                 }
@@ -100,6 +101,75 @@ std::vector<BranchPatch> findBranchPatches(const Grid &g, const BranchSamples &b
         }
     }
     return patches;
+}
+
+static double distToSeg(const Vec3 &p, const Vec3 &a, const Vec3 &b) {
+    Vec3 ab = b - a;
+    double len2 = ab.squaredNorm();
+    double t = len2 > 1e-18 ? std::clamp((p - a).dot(ab) / len2, 0.0, 1.0) : 0.0;
+    return (p - (a + t * ab)).norm();
+}
+
+//cut every multi bone contact patch that does not touch an explicit coupling seam
+void separateBranches(Grid &g, const BranchSamples &bs, const std::vector<SeamSegment> &seams, double cs) {
+    auto patches = findBranchPatches(g, bs);
+    if (patches.empty()) return;
+
+    const int nx = g.size.x();
+    const int ny = g.size.y();
+    const double seamTol = cs * 1.5;
+
+    for (const auto &bp : patches) {
+        bool joinedBySeam = false;
+        for (int idx : bp.voxels) {
+            int x = idx % nx;
+            int y = (idx / nx) % ny;
+            int z = idx / (nx * ny);
+            Vec3 p = g.point(x, y, z);
+            for (const auto &s : seams) {
+                if (distToSeg(p, s.anchor, s.site) <= seamTol) {
+                    joinedBySeam = true;
+                    break;
+                }
+            }
+            if (joinedBySeam) break;
+        }
+        if (joinedBySeam) continue;
+
+        //raise unjoined branch contact voxels positive so diagonal webbing gets cleanly sliced open
+        for (int idx : bp.voxels) g.values[idx] = std::max(g.values[idx], 0.25 * cs);
+    }
+}
+
+//recover control point coverage if branch cutting clipped too close to an explicit control point
+void seedControlSpans(Grid &g, const Region &reg, double cs) {
+    if (g.values.empty() || reg.points.empty()) return;
+    const int nx = g.size.x();
+    const int ny = g.size.y();
+    const int nz = g.size.z();
+    const double invC = 1.0 / std::max(cs, 1e-12);
+    const double rad = cs * 1.1;
+
+    for (const auto &pt : reg.points) {
+        Vec3 rel = (pt.position - g.origin) * invC;
+        int span = 2;
+        int x0 = std::max(0, static_cast<int>(std::floor(rel.x())) - span);
+        int x1 = std::min(nx - 1, static_cast<int>(std::ceil(rel.x())) + span);
+        int y0 = std::max(0, static_cast<int>(std::floor(rel.y())) - span);
+        int y1 = std::min(ny - 1, static_cast<int>(std::ceil(rel.y())) + span);
+        int z0 = std::max(0, static_cast<int>(std::floor(rel.z())) - span);
+        int z1 = std::min(nz - 1, static_cast<int>(std::ceil(rel.z())) + span);
+
+        for (int z = z0; z <= z1; ++z) {
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    double d = (g.point(x, y, z) - pt.position).norm() - rad;
+                    int idx = g.index(x, y, z);
+                    if (d < g.values[idx]) g.values[idx] = d;
+                }
+            }
+        }
+    }
 }
 
 }

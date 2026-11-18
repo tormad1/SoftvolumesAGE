@@ -116,6 +116,8 @@ struct BranchPatch {
 };
 
 std::vector<BranchPatch> findBranchPatches(const Grid &g, const BranchSamples &bs);
+void separateBranches(Grid &g, const BranchSamples &bs, const std::vector<SeamSegment> &seams, double cs);
+void seedControlSpans(Grid &g, const Region &reg, double cs);
 
 //sample a multi bone coupled assembly onto a voxel grid tracking per bone distances and seam segments
 std::vector<Vec3> freeControls(const Region &reg, double tol);
