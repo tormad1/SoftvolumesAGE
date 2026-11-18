@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <unordered_set>
 
 namespace softvolume::detail {
 
@@ -379,6 +381,29 @@ Mesh extractDotCentered(const Vec3 &center, double rad, double cs) {
     for (auto &v : m.vertices) v += center;
     computeNormals(m);
     return m;
+}
+
+//compute euler characteristic V - E + F (equals 2 for a single closed genus 0 shell with no handles)
+//https://en.wikipedia.org/wiki/Euler_characteristic
+int eulerCharacteristic(const Mesh &m) {
+    if (m.vertices.empty() || m.faces.empty()) return 0;
+    std::unordered_set<int> usedVerts;
+    std::unordered_set<std::uint64_t> edges;
+    edges.reserve(m.faces.size() * 2);
+
+    for (const auto &f : m.faces) {
+        usedVerts.insert(f[0]);
+        usedVerts.insert(f[1]);
+        usedVerts.insert(f[2]);
+        for (int k = 0; k < 3; ++k) {
+            int a = f[k];
+            int b = f[(k + 1) % 3];
+            std::uint64_t lo = static_cast<std::uint64_t>(std::min(a, b));
+            std::uint64_t hi = static_cast<std::uint64_t>(std::max(a, b));
+            edges.insert((lo << 32) | hi);
+        }
+    }
+    return static_cast<int>(usedVerts.size()) - static_cast<int>(edges.size()) + static_cast<int>(m.faces.size());
 }
 
 }

@@ -101,7 +101,8 @@ Mesh seedFromGrid(const Region &reg, double cs) {
         detail::disambiguateGrid(g, 0.0);
         Mesh m = detail::extractSurfaceNets(g, 0.0);
         detail::relaxMesh(m, 3, 0.3);
-        if (detail::checkMesh(m).ok) return m;
+        //reject accidental toroidal handles on coupled tree assemblies (genus 0 must have V - E + F == 2)
+        if (detail::checkMesh(m).ok && (reg.bones.size() <= 1 || detail::eulerCharacteristic(m) == 2)) return m;
         if (bestMesh.faces.empty()) bestMesh = std::move(m);
     }
     return bestMesh;
