@@ -2,6 +2,7 @@
 #include "grid_budget.hpp"
 #include "reconstruction/solid_support.hpp"
 #include <softvolume/couplings.hpp>
+#include <softvolume/solve_frame.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -390,6 +391,44 @@ SettlingResult resumeFit(const Region &reg, const Mesh &startMesh, const SolverS
         }
     }
     return out;
+}
+
+//solve in local frame coordinates then map output meshes and volumes back to world space
+ReconstructionResult reconstructInFrame(const ReconstructionRequest &req, const SolveFrame &frame) {
+    ReconstructionResult res;
+    if (!frame.valid()) {
+        res.diagnostics.push_back({"bad_frame", "SolveFrame is not finite or rotation is not orthonormal", 0, 0, true});
+        return res;
+    }
+
+    const double s = frame.scale;
+    const double s3 = s * s * s;
+    ReconstructionRequest local = req;
+    local.settings.cellSize *= s;
+    for (auto &j : local.joins) j.radius *= s;
+    for (auto &reg : local.regions) {
+        reg.targetVolume *= s3;
+        for (auto &bn : reg.bones) {
+            for (auto &v : bn.mesh.vertices) v = frame.toLocal(v);
+            bn.mesh.normals.clear();
+        }
+        for (auto &pt : reg.points) pt.position = frame.toLocal(pt.position);
+        for (auto &fp : reg.facingPoints) fp = frame.toLocal(fp);
+    }
+
+    res = reconstruct(local);
+    auto mapMesh = [&](Mesh &m) {
+        for (auto &v : m.vertices) v = frame.toWorld(v);
+    };
+    for (auto &rr : res.regions) {
+        mapMesh(rr.mesh);
+        rr.volume /= s3;
+        rr.residuals.maxPinError /= s;
+        rr.residuals.maxOutsidePoint /= s;
+        rr.residuals.maxBoneExposure /= s;
+    }
+    mapMesh(res.exterior);
+    return res;
 }
 
 }
