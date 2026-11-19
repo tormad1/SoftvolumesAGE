@@ -7,6 +7,7 @@ add_library(softvolume_core STATIC
   src/geometry.cpp
   src/couplings.cpp
   src/reconstruct.cpp
+  src/exterior.cpp
   src/support_volume.cpp
   src/redistribution.cpp
   src/reconstruction/branch_contacts.cpp
