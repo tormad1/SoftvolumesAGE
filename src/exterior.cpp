@@ -64,20 +64,94 @@ std::vector<std::vector<int>> solidComponents(const std::vector<Mesh> &solids, d
     return groups;
 }
 
+//sample signed distance union of a connected group of solids onto a voxel grid
+detail::Grid sampleGroup(const std::vector<Mesh> &solids, const std::vector<int> &grp, const std::vector<detail::SurfaceIndex> &bvhs, double cs, double clearance) {
+    Box bounds;
+    for (int idx : grp) bounds.extend(meshBounds(solids[idx]));
+    double pad = std::max(clearance, 0.0) + cs * 3.0;
+    bounds.min().array() -= pad;
+    bounds.max().array() += pad;
+
+    Vec3 szD = ((bounds.max() - bounds.min()) / cs).array().ceil() + 2.0;
+    detail::requireGrid("Exterior union", szD, cs);
+
+    detail::Grid g;
+    g.cell = cs;
+    g.origin = bounds.min();
+    g.size = szD.cast<int>();
+    g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
+
+    for (int z = 0; z < g.size.z(); ++z) {
+        for (int y = 0; y < g.size.y(); ++y) {
+            for (int x = 0; x < g.size.x(); ++x) {
+                Vec3 p = g.point(x, y, z);
+                double d = 1e30;
+                for (int idx : grp) d = std::min(d, bvhs[idx].signedDistance(p) - clearance);
+                g.values[g.index(x, y, z)] = d;
+            }
+        }
+    }
+    return g;
+}
+
+//project extracted exterior vertices tightly onto the exact union boundary of the underlying solids
+struct Enclosure {
+    std::vector<const detail::SurfaceIndex *> parts;
+    double clearance = 0.0;
+
+    void tighten(Mesh &m, int iters) const {
+        if (parts.empty() || m.vertices.empty()) return;
+        for (int it = 0; it < iters; ++it) {
+            for (auto &v : m.vertices) {
+                double bestSd = 1e30;
+                detail::ContactHit bestHit;
+                for (const auto *bvh : parts) {
+                    detail::ContactHit hit = bvh->queryContact(v);
+                    double sd = hit.signedDist - clearance;
+                    if (sd < bestSd) {
+                        bestSd = sd;
+                        bestHit = hit;
+                    }
+                }
+                if (bestHit.face >= 0) v = bestHit.pt + clearance * bestHit.normal;
+            }
+            detail::relaxMesh(m, 1, 0.15);
+        }
+        detail::computeNormals(m);
+    }
+};
+
 }
 
 ExteriorResult buildExteriorSolid(const std::vector<Mesh> &solids, const ExteriorOptions &opts) {
     ExteriorResult res;
+    if (solids.empty()) return res;
+
+    std::vector<detail::SurfaceIndex> bvhs;
+    bvhs.reserve(solids.size());
+    for (const auto &s : solids) bvhs.emplace_back(s);
+
     auto groups = solidComponents(solids, std::max(opts.clearance, 0.0) + opts.cellSize);
     res.components = static_cast<int>(groups.size());
 
-    //first pass: single solid components pass straight through, multi solid groups wait for union grid next
     for (const auto &grp : groups) {
-        if (grp.size() == 1) {
+        if (grp.size() == 1 && opts.clearance <= 0.0) {
             appendInto(res.mesh, solids[grp[0]]);
-        } else {
-            for (int idx : grp) appendInto(res.mesh, solids[idx]);
+            continue;
         }
+        detail::Grid g = sampleGroup(solids, grp, bvhs, opts.cellSize, opts.clearance);
+        //note: 6 neighbor fillInterior can seal narrow diagonal air gaps between toes (issue 16)
+        detail::fillInterior(g);
+        detail::disambiguateGrid(g, 0.0);
+        Mesh m = detail::extractSurfaceNets(g, 0.0);
+        detail::relaxMesh(m, 2, 0.25);
+
+        Enclosure enc;
+        enc.clearance = opts.clearance;
+        for (int idx : grp) enc.parts.push_back(&bvhs[idx]);
+        enc.tighten(m, 2);
+
+        appendInto(res.mesh, m);
     }
     return res;
 }
