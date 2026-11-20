@@ -47,6 +47,8 @@ public:
     explicit SurfaceIndex(const Mesh &m);
 
     bool empty() const;
+    bool sameTopology(const Mesh &m) const;
+    bool refit(const Mesh &m);
     ClosestHit query(const Vec3 &p) const;
     ContactHit queryContact(const Vec3 &p) const;
     bool inside(const Vec3 &p) const;

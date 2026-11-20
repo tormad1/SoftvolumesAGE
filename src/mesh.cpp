@@ -255,6 +255,50 @@ SurfaceIndex::SurfaceIndex(const Mesh &m) {
 
 bool SurfaceIndex::empty() const { return !impl || impl->nodes.empty(); }
 
+bool SurfaceIndex::sameTopology(const Mesh &m) const {
+    if (empty()) return false;
+    const Mesh &cur = *impl->src;
+    if (cur.vertices.size() != m.vertices.size() || cur.faces.size() != m.faces.size()) return false;
+    for (size_t i = 0; i < cur.faces.size(); ++i) {
+        if (cur.faces[i] != m.faces[i]) return false;
+    }
+    return true;
+}
+
+//fast O(N) bvh bounding box refit reusing existing split partitions when face topology didnt change
+//https://en.wikipedia.org/wiki/Bounding_volume_hierarchy
+bool SurfaceIndex::refit(const Mesh &m) {
+    if (!sameTopology(m)) return false;
+    auto d = std::make_shared<Data>(*impl);
+    d->copy.vertices = m.vertices;
+    d->copy.normals = m.normals;
+    d->src = &d->copy;
+
+    const int nf = static_cast<int>(m.faces.size());
+    for (int i = 0; i < nf; ++i) {
+        const Face &f = m.faces[i];
+        Box tb;
+        tb.extend(m.vertices[f[0]]);
+        tb.extend(m.vertices[f[1]]);
+        tb.extend(m.vertices[f[2]]);
+        d->triBoxes[i] = tb;
+    }
+
+    for (size_t ni = 0; ni < d->nodes.size(); ++ni) {
+        auto &nd = d->nodes[ni];
+        Box b;
+        if (nd.isLeaf()) {
+            for (int i = nd.start; i < nd.end; ++i) b.extend(d->triBoxes[d->order[i]]);
+        } else {
+            b.extend(d->nodes[nd.left].box);
+            b.extend(d->nodes[nd.right].box);
+        }
+        nd.box = b;
+    }
+    impl = std::move(d);
+    return true;
+}
+
 ClosestHit SurfaceIndex::query(const Vec3 &p) const {
     ClosestHit hit;
     if (empty()) {
