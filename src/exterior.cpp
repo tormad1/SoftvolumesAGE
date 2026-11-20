@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <queue>
+#include <unordered_set>
 #include <vector>
 
 namespace softvolume {
@@ -236,6 +237,25 @@ bool SkinResult::ok() const {
 //checked skin wrap: union flesh shells, closed bones, and extra muscle solids on exterior grid
 SkinResult wrapSkin(const SkinRequest &req) {
     SkinResult out;
+    if (!std::isfinite(req.clearance) || req.clearance < 0.0) {
+        out.diagnostics.push_back({"exterior_clearance", "skin clearance must be finite and >= 0", 0, 0, true});
+    }
+    if (!std::isfinite(req.cellSize) || req.cellSize <= 0.0) {
+        out.diagnostics.push_back({"bad_skin_cell", "skin cellSize must be finite and positive", 0, 0, true});
+    }
+
+    std::unordered_set<Id> regionIds;
+    for (const auto &rr : req.flesh) regionIds.insert(rr.id);
+    for (const auto &ex : req.extraSolids) {
+        if (ex.ownerRegion != 0 && !regionIds.count(ex.ownerRegion)) {
+            out.diagnostics.push_back({"bad_solid_owner", "extra solid references unknown owner region id", ex.ownerRegion, ex.id, true});
+        }
+        if (!ex.mesh.faces.empty() && !detail::checkMesh(ex.mesh).ok) {
+            out.diagnostics.push_back({"invalid_extra_solid", "extra solid mesh is not a valid closed solid", ex.ownerRegion, ex.id, true});
+        }
+    }
+    if (!out.ok()) return out;
+
     std::vector<Mesh> solids;
     solids.reserve(req.flesh.size() + req.bones.size() + req.extraSolids.size());
 
