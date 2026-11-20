@@ -94,6 +94,54 @@ detail::Grid sampleGroup(const std::vector<Mesh> &solids, const std::vector<int>
     return g;
 }
 
+//flood fill exterior air along tet edges (axis + face/body diagonals of kuhn tets) so narrow diagonal toe gaps stay open
+//https://en.wikipedia.org/wiki/Flood_fill
+void sealedAir(detail::Grid &g) {
+    if (g.values.empty() || g.size.minCoeff() <= 0) return;
+    const int nx = g.size.x();
+    const int ny = g.size.y();
+    const int nz = g.size.z();
+    const int plane = nx * ny;
+
+    //14 kuhn tet edge directions (6 axis + 6 face diagonals + 2 main body diagonals)
+    static constexpr int dirs[14][3] = { {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {1, 1, 0}, {-1, -1, 0}, {1, 0, 1}, {-1, 0, -1}, {0, 1, 1}, {0, -1, -1}, {1, 1, 1}, {-1, -1, -1} };
+
+    std::vector<unsigned char> openAir(g.values.size(), 0);
+    std::vector<int> stk;
+    auto push = [&](int idx) {
+        if (!openAir[idx] && g.values[idx] >= 0.0) {
+            openAir[idx] = 1;
+            stk.push_back(idx);
+        }
+    };
+
+    for (int z = 0; z < nz; ++z) {
+        for (int y = 0; y < ny; ++y) {
+            for (int x = 0; x < nx; ++x) {
+                if (x == 0 || y == 0 || z == 0 || x == nx - 1 || y == ny - 1 || z == nz - 1) push(g.index(x, y, z));
+            }
+        }
+    }
+
+    while (!stk.empty()) {
+        int cur = stk.back();
+        stk.pop_back();
+        int x = cur % nx;
+        int y = (cur / nx) % ny;
+        int z = cur / plane;
+        for (const auto &d : dirs) {
+            int xx = x + d[0];
+            int yy = y + d[1];
+            int zz = z + d[2];
+            if (xx >= 0 && xx < nx && yy >= 0 && yy < ny && zz >= 0 && zz < nz) push(g.index(xx, yy, zz));
+        }
+    }
+
+    for (size_t i = 0; i < g.values.size(); ++i) {
+        if (!openAir[i] && g.values[i] >= 0.0) g.values[i] = -std::max(g.values[i], 1e-6);
+    }
+}
+
 //project extracted exterior vertices tightly onto the exact union boundary of the underlying solids
 struct Enclosure {
     std::vector<const detail::SurfaceIndex *> parts;
@@ -140,8 +188,7 @@ ExteriorResult buildExteriorSolid(const std::vector<Mesh> &solids, const Exterio
             continue;
         }
         detail::Grid g = sampleGroup(solids, grp, bvhs, opts.cellSize, opts.clearance);
-        //note: 6 neighbor fillInterior can seal narrow diagonal air gaps between toes (issue 16)
-        detail::fillInterior(g);
+        sealedAir(g);
         detail::disambiguateGrid(g, 0.0);
         Mesh m = detail::extractSurfaceNets(g, 0.0);
         detail::relaxMesh(m, 2, 0.25);
@@ -154,6 +201,10 @@ ExteriorResult buildExteriorSolid(const std::vector<Mesh> &solids, const Exterio
         appendInto(res.mesh, m);
     }
     return res;
+}
+
+ExteriorResult buildSkinExterior(const std::vector<Mesh> &solids, const ExteriorOptions &opts) {
+    return buildExteriorSolid(solids, opts);
 }
 
 }

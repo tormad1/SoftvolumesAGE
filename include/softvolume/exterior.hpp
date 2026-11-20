@@ -18,5 +18,6 @@ struct ExteriorResult {
 
 //build outer skin surface wrapping one or more closed solids
 ExteriorResult buildExteriorSolid(const std::vector<Mesh> &solids, const ExteriorOptions &opts = {});
+ExteriorResult buildSkinExterior(const std::vector<Mesh> &solids, const ExteriorOptions &opts = {});
 
 }
