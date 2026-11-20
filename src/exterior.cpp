@@ -175,10 +175,6 @@ ExteriorResult buildExteriorSolid(const std::vector<Mesh> &solids, const Exterio
     ExteriorResult res;
     if (solids.empty()) return res;
 
-    std::vector<detail::SurfaceIndex> bvhs;
-    bvhs.reserve(solids.size());
-    for (const auto &s : solids) bvhs.emplace_back(s);
-
     auto groups = solidComponents(solids, std::max(opts.clearance, 0.0) + opts.cellSize);
     res.components = static_cast<int>(groups.size());
 
@@ -187,7 +183,27 @@ ExteriorResult buildExteriorSolid(const std::vector<Mesh> &solids, const Exterio
             appendInto(res.mesh, solids[grp[0]]);
             continue;
         }
-        detail::Grid g = sampleGroup(solids, grp, bvhs, opts.cellSize, opts.clearance);
+
+        //shift connected group to local origin around zero so big world coordinates keep full precision
+        Box grpBox;
+        for (int idx : grp) grpBox.extend(meshBounds(solids[idx]));
+        Vec3 shift = grpBox.center();
+
+        std::vector<Mesh> localSolids;
+        std::vector<detail::SurfaceIndex> localBvhs;
+        std::vector<int> localIdx;
+        localSolids.reserve(grp.size());
+        localBvhs.reserve(grp.size());
+        localIdx.reserve(grp.size());
+        for (int idx : grp) {
+            Mesh copy = solids[idx];
+            for (auto &v : copy.vertices) v -= shift;
+            localBvhs.emplace_back(copy);
+            localIdx.push_back(static_cast<int>(localSolids.size()));
+            localSolids.push_back(std::move(copy));
+        }
+
+        detail::Grid g = sampleGroup(localSolids, localIdx, localBvhs, opts.cellSize, opts.clearance);
         sealedAir(g);
         detail::disambiguateGrid(g, 0.0);
         Mesh m = detail::extractSurfaceNets(g, 0.0);
@@ -195,9 +211,10 @@ ExteriorResult buildExteriorSolid(const std::vector<Mesh> &solids, const Exterio
 
         Enclosure enc;
         enc.clearance = opts.clearance;
-        for (int idx : grp) enc.parts.push_back(&bvhs[idx]);
+        for (const auto &bvh : localBvhs) enc.parts.push_back(&bvh);
         enc.tighten(m, 2);
 
+        for (auto &v : m.vertices) v += shift;
         appendInto(res.mesh, m);
     }
     return res;
