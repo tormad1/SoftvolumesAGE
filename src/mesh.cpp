@@ -284,7 +284,8 @@ bool SurfaceIndex::refit(const Mesh &m) {
         d->triBoxes[i] = tb;
     }
 
-    for (size_t ni = 0; ni < d->nodes.size(); ++ni) {
+    //fixed top down bug from last commit: must refit bottom up so parent boxes see fresh child boxes
+    for (int ni = static_cast<int>(d->nodes.size()) - 1; ni >= 0; --ni) {
         auto &nd = d->nodes[ni];
         Box b;
         if (nd.isLeaf()) {
@@ -299,7 +300,9 @@ bool SurfaceIndex::refit(const Mesh &m) {
     return true;
 }
 
-ClosestHit SurfaceIndex::query(const Vec3 &p) const {
+ClosestHit SurfaceIndex::query(const Vec3 &p) const { return queryWithHint(p, -1); }
+
+ClosestHit SurfaceIndex::queryWithHint(const Vec3 &p, int hintFace) const {
     ClosestHit hit;
     if (empty()) {
         hit.dist = std::numeric_limits<double>::infinity();
@@ -308,6 +311,21 @@ ClosestHit SurfaceIndex::query(const Vec3 &p) const {
 
     const Mesh &m = *impl->src;
     double bestD2 = std::numeric_limits<double>::infinity();
+
+    //check previous frame closest face first to tighten bestD2 before traversing the tree
+    if (hintFace >= 0 && hintFace < static_cast<int>(m.faces.size())) {
+        const Face &f = m.faces[hintFace];
+        const Vec3 &a = m.vertices[f[0]];
+        const Vec3 &b = m.vertices[f[1]];
+        const Vec3 &c = m.vertices[f[2]];
+        Vec3 w = closestBarycentric(p, a, b, c);
+        Vec3 q = w[0] * a + w[1] * b + w[2] * c;
+        bestD2 = (p - q).squaredNorm();
+        hit.face = hintFace;
+        hit.bary = w;
+        hit.pt = q;
+    }
+
     std::vector<int> stk;
     stk.reserve(64);
     stk.push_back(0);

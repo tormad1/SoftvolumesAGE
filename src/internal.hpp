@@ -50,6 +50,7 @@ public:
     bool sameTopology(const Mesh &m) const;
     bool refit(const Mesh &m);
     ClosestHit query(const Vec3 &p) const;
+    ClosestHit queryWithHint(const Vec3 &p, int hintFace) const;
     ContactHit queryContact(const Vec3 &p) const;
     bool inside(const Vec3 &p) const;
     bool insideByWinding(const Vec3 &p) const;
@@ -61,6 +62,19 @@ public:
 private:
     struct Data;
     std::shared_ptr<Data> impl;
+};
+
+//lightweight per vertex closest face hint cache across moving frames
+struct ContactSearch {
+    std::vector<int> hints;
+
+    ClosestHit query(const SurfaceIndex &bvh, int slot, const Vec3 &p) {
+        if (slot < 0) return bvh.query(p);
+        if (slot >= static_cast<int>(hints.size())) hints.resize(static_cast<size_t>(slot) + 1, -1);
+        ClosestHit hit = bvh.queryWithHint(p, hints[slot]);
+        hints[slot] = hit.face;
+        return hit;
+    }
 };
 
 struct Grid {
