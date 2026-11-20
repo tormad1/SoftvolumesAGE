@@ -1,6 +1,8 @@
+#include <softvolume/animation.hpp>
 #include <softvolume/exterior.hpp>
 #include "internal.hpp"
 #include "grid_budget.hpp"
+#include "reconstruction/solid_support.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -222,6 +224,44 @@ ExteriorResult buildExteriorSolid(const std::vector<Mesh> &solids, const Exterio
 
 ExteriorResult buildSkinExterior(const std::vector<Mesh> &solids, const ExteriorOptions &opts) {
     return buildExteriorSolid(solids, opts);
+}
+
+bool SkinResult::ok() const {
+    for (const auto &d : diagnostics) {
+        if (d.error) return false;
+    }
+    return true;
+}
+
+//checked skin wrap: union flesh shells, closed bones, and extra muscle solids on exterior grid
+SkinResult wrapSkin(const SkinRequest &req) {
+    SkinResult out;
+    std::vector<Mesh> solids;
+    solids.reserve(req.flesh.size() + req.bones.size() + req.extraSolids.size());
+
+    for (const auto &rr : req.flesh) {
+        if (!rr.mesh.faces.empty()) solids.push_back(rr.mesh);
+    }
+    for (const auto &bn : req.bones) {
+        Mesh sol = detail::solidSupport(bn);
+        if (!sol.faces.empty()) solids.push_back(std::move(sol));
+    }
+    for (const auto &ex : req.extraSolids) {
+        if (!ex.mesh.faces.empty()) solids.push_back(ex.mesh);
+    }
+
+    if (solids.empty()) {
+        out.diagnostics.push_back({"empty_skin_input", "wrapSkin received no valid closed solids", 0, 0, true});
+        return out;
+    }
+
+    ExteriorOptions opts;
+    opts.cellSize = req.cellSize;
+    opts.clearance = req.clearance;
+    ExteriorResult ext = buildSkinExterior(solids, opts);
+    out.skin = std::move(ext.mesh);
+    out.diagnostics.insert(out.diagnostics.end(), ext.diagnostics.begin(), ext.diagnostics.end());
+    return out;
 }
 
 }
