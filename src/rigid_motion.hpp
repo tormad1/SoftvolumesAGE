@@ -39,7 +39,11 @@ inline RigidMotion fitRigidMotion(const std::vector<Vec3> &src, const std::vecto
     for (size_t i = 0; i < n; ++i) H += (src[i] - cSrc) * (dst[i] - cDst).transpose();
 
     Eigen::JacobiSVD<Eigen::Matrix3d> svd(H, Eigen::ComputeFullU | Eigen::ComputeFullV);
-    Eigen::Matrix3d R = svd.matrixV() * svd.matrixU().transpose();
+    Eigen::Matrix3d V = svd.matrixV();
+    Eigen::Matrix3d Ut = svd.matrixU().transpose();
+    //guard against improper reflection (det == -1) on planar or symmetric point clouds
+    if ((V * Ut).determinant() < 0.0) V.col(2) *= -1.0;
+    Eigen::Matrix3d R = V * Ut;
     rm.rotation = R;
     rm.translation = cDst - R * cSrc;
     return rm;

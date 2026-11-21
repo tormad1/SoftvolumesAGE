@@ -2,6 +2,7 @@
 #include <softvolume/exterior.hpp>
 #include "internal.hpp"
 #include "grid_budget.hpp"
+#include "rigid_motion.hpp"
 #include "reconstruction/solid_support.hpp"
 
 #include <algorithm>
@@ -171,6 +172,72 @@ struct Enclosure {
         detail::computeNormals(m);
     }
 };
+
+//compute outward normal lift needed at one skin vertex against all obstacle solids
+double liftSample(const Vec3 &p, const Vec3 &n, const std::vector<detail::SurfaceIndex> &obsBvhs, double clearance) {
+    double need = 0.0;
+    for (const auto &bvh : obsBvhs) {
+        detail::ContactHit hit = bvh.queryContact(p);
+        double pen = clearance - hit.signedDist;
+        if (pen > 0.0) {
+            double proj = (hit.pt + clearance * hit.normal - p).dot(n);
+            need = std::max(need, std::max(pen, proj));
+        }
+    }
+    return need;
+}
+
+//smoothly diffuse sharp local lifts to surrounding ring vertices without losing peak height
+void spreadLift(const Mesh &m, std::vector<double> &lift, int passes) {
+    const int nv = static_cast<int>(m.vertices.size());
+    std::vector<std::vector<int>> adj(nv);
+    for (const auto &f : m.faces) {
+        adj[f[0]].push_back(f[1]);
+        adj[f[0]].push_back(f[2]);
+        adj[f[1]].push_back(f[0]);
+        adj[f[1]].push_back(f[2]);
+        adj[f[2]].push_back(f[0]);
+        adj[f[2]].push_back(f[1]);
+    }
+    std::vector<double> next(nv, 0.0);
+    for (int p = 0; p < passes; ++p) {
+        for (int i = 0; i < nv; ++i) {
+            if (adj[i].empty()) {
+                next[i] = lift[i];
+                continue;
+            }
+            double avg = 0.0;
+            for (int j : adj[i]) avg += lift[j];
+            avg /= static_cast<double>(adj[i].size());
+            next[i] = std::max(lift[i], 0.5 * lift[i] + 0.5 * avg);
+        }
+        lift.swap(next);
+    }
+}
+
+//fast visual skin prototype: lift a copy of the base flesh mesh over protruding muscles without voxel remeshing
+Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double clearance) {
+    Mesh skin = baseFlesh;
+    if (skin.vertices.empty() || obstacles.empty()) return skin;
+    if (skin.normals.size() != skin.vertices.size()) detail::computeNormals(skin);
+
+    std::vector<detail::SurfaceIndex> obsBvhs;
+    obsBvhs.reserve(obstacles.size());
+    for (const auto &obs : obstacles) {
+        if (!obs.faces.empty()) obsBvhs.emplace_back(obs);
+    }
+    if (obsBvhs.empty()) return skin;
+
+    std::vector<double> lift(skin.vertices.size(), 0.0);
+    for (size_t i = 0; i < skin.vertices.size(); ++i) {
+        lift[i] = liftSample(skin.vertices[i], skin.normals[i], obsBvhs, clearance);
+    }
+    spreadLift(skin, lift, 3);
+
+    for (size_t i = 0; i < skin.vertices.size(); ++i) skin.vertices[i] += lift[i] * skin.normals[i];
+    detail::computeNormals(skin);
+    return skin;
+}
 
 }
 
