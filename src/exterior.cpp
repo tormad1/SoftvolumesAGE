@@ -244,28 +244,92 @@ void liftContact(Mesh &skin, const std::vector<Mesh> &obstacles, double clearanc
     detail::computeNormals(skin);
 }
 
+//broad phase filter skipping obstacles whose padded bounding boxes do not even touch the base skin
+struct LiftContacts {
+    std::vector<Box> obsBoxes;
+    std::vector<int> activeObs;
+
+    void filter(const Mesh &skin, const std::vector<Mesh> &obstacles, double clearance) {
+        Box skinBox = meshBounds(skin);
+        skinBox.min().array() -= std::max(clearance, 0.0) + 1e-4;
+        skinBox.max().array() += std::max(clearance, 0.0) + 1e-4;
+
+        obsBoxes.resize(obstacles.size());
+        activeObs.clear();
+        for (size_t i = 0; i < obstacles.size(); ++i) {
+            obsBoxes[i] = meshBounds(obstacles[i]);
+            if (!obstacles[i].faces.empty() && obsBoxes[i].intersects(skinBox)) activeObs.push_back(static_cast<int>(i));
+        }
+    }
+};
+
+//reusable workspace across animated skin frames: refits obstacle bvhs and carries rigid base motion
+struct SkinWorkspace {
+    LiftContacts broad;
+    std::vector<detail::SurfaceIndex> obsBvhs;
+    std::vector<Vec3> prevBase;
+    std::vector<double> prevLift;
+    std::vector<double> lift;
+
+    void prepareObstacles(const std::vector<Mesh> &obstacles) {
+        obsBvhs.resize(obstacles.size());
+        for (int idx : broad.activeObs) {
+            if (!obsBvhs[idx].refit(obstacles[idx])) obsBvhs[idx] = detail::SurfaceIndex(obstacles[idx]);
+        }
+    }
+
+    //carry previous frame scalar lifts forward if base topology stayed identical and moved mostly rigidly
+    void seedFromHistory(const Mesh &base) {
+        lift.assign(base.vertices.size(), 0.0);
+        if (prevBase.size() == base.vertices.size() && prevLift.size() == base.vertices.size()) {
+            detail::RigidMotion rm = detail::fitRigidMotion(prevBase, base.vertices);
+            double maxErr = 0.0;
+            for (size_t i = 0; i < base.vertices.size(); ++i) maxErr = std::max(maxErr, (rm.apply(prevBase[i]) - base.vertices[i]).norm());
+            if (maxErr < 0.05) {
+                for (size_t i = 0; i < lift.size(); ++i) lift[i] = 0.5 * prevLift[i];
+            }
+        }
+    }
+
+    void remember(const Mesh &base) {
+        prevBase = base.vertices;
+        prevLift = lift;
+    }
+};
+
+thread_local SkinWorkspace gSkinWs;
+
 //fast visual skin prototype: lift a copy of the base flesh mesh over protruding muscles without voxel remeshing
 Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double clearance) {
     Mesh skin = baseFlesh;
     if (skin.vertices.empty() || obstacles.empty()) return skin;
     if (skin.normals.size() != skin.vertices.size()) detail::computeNormals(skin);
 
-    std::vector<detail::SurfaceIndex> obsBvhs;
-    obsBvhs.reserve(obstacles.size());
-    for (const auto &obs : obstacles) {
-        if (!obs.faces.empty()) obsBvhs.emplace_back(obs);
-    }
-    if (obsBvhs.empty()) return skin;
+    gSkinWs.broad.filter(skin, obstacles, clearance);
+    if (gSkinWs.broad.activeObs.empty()) return skin;
 
-    std::vector<double> lift(skin.vertices.size(), 0.0);
+    gSkinWs.prepareObstacles(obstacles);
+    gSkinWs.seedFromHistory(skin);
+
+    std::vector<detail::SurfaceIndex> activeBvhs;
+    std::vector<Mesh> activeMeshes;
+    activeBvhs.reserve(gSkinWs.broad.activeObs.size());
+    activeMeshes.reserve(gSkinWs.broad.activeObs.size());
+    for (int idx : gSkinWs.broad.activeObs) {
+        activeBvhs.push_back(gSkinWs.obsBvhs[idx]);
+        activeMeshes.push_back(obstacles[idx]);
+    }
+
     for (size_t i = 0; i < skin.vertices.size(); ++i) {
-        lift[i] = liftSample(skin.vertices[i], skin.normals[i], obsBvhs, clearance);
+        double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, clearance);
+        gSkinWs.lift[i] = std::max(gSkinWs.lift[i], need);
     }
-    spreadLift(skin, lift, 3);
+    spreadLift(skin, gSkinWs.lift, 3);
 
-    for (size_t i = 0; i < skin.vertices.size(); ++i) skin.vertices[i] += lift[i] * skin.normals[i];
+    for (size_t i = 0; i < skin.vertices.size(); ++i) skin.vertices[i] += gSkinWs.lift[i] * skin.normals[i];
     detail::computeNormals(skin);
-    liftContact(skin, obstacles, clearance);
+    liftContact(skin, activeMeshes, clearance);
+    gSkinWs.remember(baseFlesh);
     return skin;
 }
 
