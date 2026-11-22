@@ -218,7 +218,8 @@ void spreadLift(const Mesh &m, std::vector<double> &lift, int passes) {
 //project protruding obstacle vertices onto the skin triangles they pierce and lift the 3 triangle corners
 void liftContact(Mesh &skin, const std::vector<Mesh> &obstacles, double clearance) {
     if (skin.faces.empty() || obstacles.empty()) return;
-    detail::SurfaceIndex skinBvh(skin);
+    detail::SurfaceIndex skinBvh;
+    if (!detail::verifiedPose(skin, skinBvh)) skinBvh = detail::SurfaceIndex(skin);
     std::vector<double> extra(skin.vertices.size(), 0.0);
 
     for (const auto &obs : obstacles) {

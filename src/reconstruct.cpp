@@ -114,7 +114,8 @@ ConstraintResiduals measureRegion(const Region &reg, const Mesh &m, std::vector<
     detail::SurfaceIndex bvh;
     detail::MeshCheck chk = detail::checkAndIndex(m, bvh);
     cr.meshValid = chk.ok;
-    if (!chk.ok) diags.push_back({"invalid_mesh", chk.why, reg.id, 0, true});
+    if (chk.ok) detail::rememberPose(m, bvh);
+    else diags.push_back({"invalid_mesh", chk.why, reg.id, 0, true});
 
     double vol = enclosedVolume(m);
     if (reg.targetVolume > 0.0) cr.volumeError = std::abs(vol - reg.targetVolume) / reg.targetVolume;

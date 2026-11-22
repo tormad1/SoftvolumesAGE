@@ -95,6 +95,10 @@ void computeNormals(Mesh &mesh);
 MeshCheck checkMesh(const Mesh &m);
 MeshCheck checkAndIndex(const Mesh &m, SurfaceIndex &out);
 
+//small thread local cache so wrapSkin reuses fresh verified flesh BVHs without rebuilding them
+void rememberPose(const Mesh &m, const SurfaceIndex &bvh);
+bool verifiedPose(const Mesh &m, SurfaceIndex &out);
+
 //flood fill from outer boundary so sealed air pockets inside become negative too
 void fillInterior(Grid &grid);
 

@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <numbers>
 #include <numeric>
@@ -556,6 +557,53 @@ MeshCheck checkAndIndex(const Mesh &m, SurfaceIndex &out) {
 MeshCheck checkMesh(const Mesh &m) {
     SurfaceIndex bvh;
     return checkAndIndex(m, bvh);
+}
+
+namespace {
+
+std::uint64_t hashMeshQuick(const Mesh &m) {
+    std::uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](std::uint64_t v) { h ^= v; h *= 1099511628211ULL; };
+    mix(static_cast<std::uint64_t>(m.vertices.size()));
+    mix(static_cast<std::uint64_t>(m.faces.size()));
+    for (const auto &v : m.vertices) {
+        for (int k = 0; k < 3; ++k) {
+            std::uint64_t bits = 0;
+            double val = v[k];
+            std::memcpy(&bits, &val, sizeof(bits));
+            mix(bits);
+        }
+    }
+    return h;
+}
+
+struct VerifiedEntry {
+    std::uint64_t hash = 0;
+    size_t nv = 0;
+    size_t nf = 0;
+    SurfaceIndex bvh;
+};
+
+thread_local std::array<VerifiedEntry, 8> gVerifiedCache;
+thread_local size_t gVerifiedSlot = 0;
+
+}
+
+void rememberPose(const Mesh &m, const SurfaceIndex &bvh) {
+    if (bvh.empty()) return;
+    gVerifiedCache[gVerifiedSlot % gVerifiedCache.size()] = {hashMeshQuick(m), m.vertices.size(), m.faces.size(), bvh};
+    gVerifiedSlot++;
+}
+
+bool verifiedPose(const Mesh &m, SurfaceIndex &out) {
+    std::uint64_t h = hashMeshQuick(m);
+    for (const auto &e : gVerifiedCache) {
+        if (e.hash == h && e.nv == m.vertices.size() && e.nf == m.faces.size() && !e.bvh.empty()) {
+            out = e.bvh;
+            return true;
+        }
+    }
+    return false;
 }
 
 }
