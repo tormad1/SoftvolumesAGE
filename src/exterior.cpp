@@ -269,6 +269,13 @@ struct LiftContacts {
 //2d yz triangle binning for fast +X ray parity queries in Visual skin mode
 //https://en.wikipedia.org/wiki/Grid_(spatial_index)
 struct SkinRays {
+    struct FaceRect {
+        int y0 = 0;
+        int y1 = -1;
+        int z0 = 0;
+        int z1 = -1;
+    };
+
     Vec3 lo = Vec3::Zero();
     Vec3 hi = Vec3::Zero();
     int ny = 32;
@@ -276,33 +283,79 @@ struct SkinRays {
     double invY = 1.0;
     double invZ = 1.0;
     std::vector<std::vector<int>> bins;
+    std::vector<FaceRect> faceRects;
     const Mesh *mesh = nullptr;
+
+    FaceRect rectFor(const Mesh &m, int fi) const {
+        const Face &f = m.faces[fi];
+        const Vec3 &a = m.vertices[f[0]];
+        const Vec3 &b0 = m.vertices[f[1]];
+        const Vec3 &c = m.vertices[f[2]];
+        FaceRect r;
+        r.y0 = std::clamp(static_cast<int>(std::floor((std::min({a.y(), b0.y(), c.y()}) - lo.y()) * invY)), 0, ny - 1);
+        r.y1 = std::clamp(static_cast<int>(std::floor((std::max({a.y(), b0.y(), c.y()}) - lo.y()) * invY)), 0, ny - 1);
+        r.z0 = std::clamp(static_cast<int>(std::floor((std::min({a.z(), b0.z(), c.z()}) - lo.z()) * invZ)), 0, nz - 1);
+        r.z1 = std::clamp(static_cast<int>(std::floor((std::max({a.z(), b0.z(), c.z()}) - lo.z()) * invZ)), 0, nz - 1);
+        return r;
+    }
 
     void build(const Mesh &m) {
         mesh = &m;
         Box b = meshBounds(m);
+        Vec3 ext = b.sizes();
+        double pad = std::max(ext.maxCoeff() * 0.05, 1e-3);
         lo = b.min();
         hi = b.max();
-        lo.array() -= 1e-4;
-        hi.array() += 1e-4;
-        ny = 32;
-        nz = 32;
-        invY = static_cast<double>(ny) / std::max(hi.y() - lo.y(), 1e-6);
-        invZ = static_cast<double>(nz) / std::max(hi.z() - lo.z(), 1e-6);
-        bins.assign(static_cast<size_t>(ny) * static_cast<size_t>(nz), {});
+        lo.array() -= pad;
+        hi.array() += pad;
 
+        //quantise 2d bin counts to match yz aspect ratio instead of fixed 32x32
+        double sy = std::max(hi.y() - lo.y(), 1e-6);
+        double sz = std::max(hi.z() - lo.z(), 1e-6);
+        double ratio = std::clamp(sy / sz, 0.125, 8.0);
+        double target = std::clamp(static_cast<double>(m.faces.size()) * 0.5, 64.0, 2048.0);
+        ny = std::clamp(static_cast<int>(std::round(std::sqrt(target * ratio))), 8, 128);
+        nz = std::clamp(static_cast<int>(std::round(std::sqrt(target / ratio))), 8, 128);
+        invY = static_cast<double>(ny) / sy;
+        invZ = static_cast<double>(nz) / sz;
+
+        bins.assign(static_cast<size_t>(ny) * static_cast<size_t>(nz), {});
+        faceRects.resize(m.faces.size());
         for (int fi = 0; fi < static_cast<int>(m.faces.size()); ++fi) {
-            const Face &f = m.faces[fi];
-            const Vec3 &a = m.vertices[f[0]];
-            const Vec3 &b0 = m.vertices[f[1]];
-            const Vec3 &c = m.vertices[f[2]];
-            int y0 = std::clamp(static_cast<int>(std::floor((std::min({a.y(), b0.y(), c.y()}) - lo.y()) * invY)), 0, ny - 1);
-            int y1 = std::clamp(static_cast<int>(std::floor((std::max({a.y(), b0.y(), c.y()}) - lo.y()) * invY)), 0, ny - 1);
-            int z0 = std::clamp(static_cast<int>(std::floor((std::min({a.z(), b0.z(), c.z()}) - lo.z()) * invZ)), 0, nz - 1);
-            int z1 = std::clamp(static_cast<int>(std::floor((std::max({a.z(), b0.z(), c.z()}) - lo.z()) * invZ)), 0, nz - 1);
-            for (int iz = z0; iz <= z1; ++iz) {
-                for (int iy = y0; iy <= y1; ++iy) bins[static_cast<size_t>(iz) * ny + iy].push_back(fi);
+            FaceRect r = rectFor(m, fi);
+            faceRects[fi] = r;
+            for (int iz = r.z0; iz <= r.z1; ++iz) {
+                for (int iy = r.y0; iy <= r.y1; ++iy) bins[static_cast<size_t>(iz) * ny + iy].push_back(fi);
             }
+        }
+    }
+
+    //incremental local bin edit when moving skin stays within existing padded bounds
+    void fill(const Mesh &m) {
+        if (bins.empty() || faceRects.size() != m.faces.size()) {
+            build(m);
+            return;
+        }
+        Box b = meshBounds(m);
+        if ((b.min().array() < lo.array()).any() || (b.max().array() > hi.array()).any()) {
+            build(m);
+            return;
+        }
+        mesh = &m;
+        for (int fi = 0; fi < static_cast<int>(m.faces.size()); ++fi) {
+            FaceRect oldR = faceRects[fi];
+            FaceRect newR = rectFor(m, fi);
+            if (oldR.y0 == newR.y0 && oldR.y1 == newR.y1 && oldR.z0 == newR.z0 && oldR.z1 == newR.z1) continue;
+            for (int iz = oldR.z0; iz <= oldR.z1; ++iz) {
+                for (int iy = oldR.y0; iy <= oldR.y1; ++iy) {
+                    auto &cell = bins[static_cast<size_t>(iz) * ny + iy];
+                    cell.erase(std::remove(cell.begin(), cell.end(), fi), cell.end());
+                }
+            }
+            for (int iz = newR.z0; iz <= newR.z1; ++iz) {
+                for (int iy = newR.y0; iy <= newR.y1; ++iy) bins[static_cast<size_t>(iz) * ny + iy].push_back(fi);
+            }
+            faceRects[fi] = newR;
         }
     }
 
