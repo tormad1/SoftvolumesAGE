@@ -427,6 +427,66 @@ struct SkinRays {
     }
 };
 
+//median partition obstacle vertices into small bounding sphere skip groups
+//https://en.wikipedia.org/wiki/Bounding_sphere
+struct ObstacleGroups {
+    struct Block {
+        Vec3 center = Vec3::Zero();
+        double rad = 0.0;
+        int start = 0;
+        int end = 0;
+    };
+
+    std::vector<int> order;
+    std::vector<Block> blocks;
+
+    void partition(const std::vector<Vec3> &verts, int lo, int hi) {
+        if (hi - lo <= 16) {
+            Box b;
+            for (int i = lo; i < hi; ++i) b.extend(verts[order[i]]);
+            Vec3 c = b.center();
+            double r2 = 0.0;
+            for (int i = lo; i < hi; ++i) r2 = std::max(r2, (verts[order[i]] - c).squaredNorm());
+            blocks.push_back({c, std::sqrt(r2), lo, hi});
+            return;
+        }
+        Box b;
+        for (int i = lo; i < hi; ++i) b.extend(verts[order[i]]);
+        Vec3 ext = b.sizes();
+        int ax = 0;
+        if (ext.y() > ext.x()) ax = 1;
+        if (ext.z() > ext[ax]) ax = 2;
+        int mid = lo + (hi - lo) / 2;
+        std::nth_element(order.begin() + lo, order.begin() + mid, order.begin() + hi, [&](int a, int b0) { return verts[a][ax] < verts[b0][ax]; });
+        partition(verts, lo, mid);
+        partition(verts, mid, hi);
+    }
+
+    void build(const Mesh &obs) {
+        order.resize(obs.vertices.size());
+        blocks.clear();
+        for (size_t i = 0; i < order.size(); ++i) order[i] = static_cast<int>(i);
+        if (!order.empty()) partition(obs.vertices, 0, static_cast<int>(order.size()));
+    }
+
+    bool covered(const Block &blk, const SkinRays &rays, const detail::SurfaceIndex &skinBvh, double clearance) const {
+        if (!rays.inside(blk.center)) return false;
+        return skinBvh.unsignedDistance(blk.center) > blk.rad + clearance;
+    }
+
+    std::vector<Vec3> exposed(const Mesh &obs, const SkinRays &rays, const detail::SurfaceIndex &skinBvh, double clearance) const {
+        std::vector<Vec3> out;
+        for (const auto &blk : blocks) {
+            if (covered(blk, rays, skinBvh, clearance)) continue;
+            for (int i = blk.start; i < blk.end; ++i) {
+                const Vec3 &p = obs.vertices[order[i]];
+                if (!rays.inside(p) || skinBvh.unsignedDistance(p) <= clearance) out.push_back(p);
+            }
+        }
+        return out;
+    }
+};
+
 struct SkinWorkspace {
     LiftContacts broad;
     std::vector<detail::SurfaceIndex> obsBvhs;
