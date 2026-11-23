@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <queue>
 #include <unordered_set>
 #include <vector>
@@ -265,6 +266,78 @@ struct LiftContacts {
 };
 
 //reusable workspace across animated skin frames: refits obstacle bvhs and carries rigid base motion
+//2d yz triangle binning for fast +X ray parity queries in Visual skin mode
+//https://en.wikipedia.org/wiki/Grid_(spatial_index)
+struct SkinRays {
+    Vec3 lo = Vec3::Zero();
+    Vec3 hi = Vec3::Zero();
+    int ny = 32;
+    int nz = 32;
+    double invY = 1.0;
+    double invZ = 1.0;
+    std::vector<std::vector<int>> bins;
+    const Mesh *mesh = nullptr;
+
+    void build(const Mesh &m) {
+        mesh = &m;
+        Box b = meshBounds(m);
+        lo = b.min();
+        hi = b.max();
+        lo.array() -= 1e-4;
+        hi.array() += 1e-4;
+        ny = 32;
+        nz = 32;
+        invY = static_cast<double>(ny) / std::max(hi.y() - lo.y(), 1e-6);
+        invZ = static_cast<double>(nz) / std::max(hi.z() - lo.z(), 1e-6);
+        bins.assign(static_cast<size_t>(ny) * static_cast<size_t>(nz), {});
+
+        for (int fi = 0; fi < static_cast<int>(m.faces.size()); ++fi) {
+            const Face &f = m.faces[fi];
+            const Vec3 &a = m.vertices[f[0]];
+            const Vec3 &b0 = m.vertices[f[1]];
+            const Vec3 &c = m.vertices[f[2]];
+            int y0 = std::clamp(static_cast<int>(std::floor((std::min({a.y(), b0.y(), c.y()}) - lo.y()) * invY)), 0, ny - 1);
+            int y1 = std::clamp(static_cast<int>(std::floor((std::max({a.y(), b0.y(), c.y()}) - lo.y()) * invY)), 0, ny - 1);
+            int z0 = std::clamp(static_cast<int>(std::floor((std::min({a.z(), b0.z(), c.z()}) - lo.z()) * invZ)), 0, nz - 1);
+            int z1 = std::clamp(static_cast<int>(std::floor((std::max({a.z(), b0.z(), c.z()}) - lo.z()) * invZ)), 0, nz - 1);
+            for (int iz = z0; iz <= z1; ++iz) {
+                for (int iy = y0; iy <= y1; ++iy) bins[static_cast<size_t>(iz) * ny + iy].push_back(fi);
+            }
+        }
+    }
+
+    bool inside(const Vec3 &p) const {
+        if (!mesh || bins.empty()) return false;
+        if (p.x() < lo.x() || p.x() > hi.x() || p.y() < lo.y() || p.y() > hi.y() || p.z() < lo.z() || p.z() > hi.z()) return false;
+        int iy = std::clamp(static_cast<int>(std::floor((p.y() - lo.y()) * invY)), 0, ny - 1);
+        int iz = std::clamp(static_cast<int>(std::floor((p.z() - lo.z()) * invZ)), 0, nz - 1);
+        const auto &cell = bins[static_cast<size_t>(iz) * ny + iy];
+
+        const Vec3 dir(1.0, 0.0, 0.0);
+        int hits = 0;
+        for (int fi : cell) {
+            const Face &f = mesh->faces[fi];
+            const Vec3 &a = mesh->vertices[f[0]];
+            const Vec3 &b0 = mesh->vertices[f[1]];
+            const Vec3 &c = mesh->vertices[f[2]];
+            Vec3 e1 = b0 - a;
+            Vec3 e2 = c - a;
+            Vec3 h = dir.cross(e2);
+            double det = e1.dot(h);
+            if (std::abs(det) < 1e-12) continue;
+            double inv = 1.0 / det;
+            Vec3 s = p - a;
+            double u = inv * s.dot(h);
+            if (u < 0.0 || u > 1.0) continue;
+            Vec3 q = s.cross(e1);
+            double v = inv * dir.dot(q);
+            if (v < 0.0 || u + v > 1.0) continue;
+            if (inv * e2.dot(q) > 0.0) hits++;
+        }
+        return (hits & 1) != 0;
+    }
+};
+
 struct SkinWorkspace {
     LiftContacts broad;
     std::vector<detail::SurfaceIndex> obsBvhs;
