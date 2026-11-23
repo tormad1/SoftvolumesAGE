@@ -280,11 +280,40 @@ struct SkinRays {
     Vec3 hi = Vec3::Zero();
     int ny = 32;
     int nz = 32;
+    double invX = 1.0;
     double invY = 1.0;
     double invZ = 1.0;
     std::vector<std::vector<int>> bins;
+    //64 slice swept x occupancy bitmask per yz bin for instant ray pruning
+    //https://en.wikipedia.org/wiki/Bit_field
+    std::vector<std::uint64_t> binMask;
     std::vector<FaceRect> faceRects;
     const Mesh *mesh = nullptr;
+
+    void clear() {
+        bins.clear();
+        binMask.clear();
+        faceRects.clear();
+        mesh = nullptr;
+    }
+
+    std::uint64_t xRangeMask(double minX, double maxX) const {
+        int s0 = std::clamp(static_cast<int>(std::floor((minX - lo.x()) * invX)), 0, 63);
+        int s1 = std::clamp(static_cast<int>(std::floor((maxX - lo.x()) * invX)), 0, 63);
+        std::uint64_t hiBit = (s1 == 63) ? ~std::uint64_t(0) : ((std::uint64_t(1) << (s1 + 1)) - 1);
+        std::uint64_t loBit = (s0 == 0) ? std::uint64_t(0) : ((std::uint64_t(1) << s0) - 1);
+        return hiBit ^ loBit;
+    }
+
+    void markSwept(const Mesh &m, int fi, const FaceRect &r) {
+        const Face &f = m.faces[fi];
+        double minX = std::min({m.vertices[f[0]].x(), m.vertices[f[1]].x(), m.vertices[f[2]].x()});
+        double maxX = std::max({m.vertices[f[0]].x(), m.vertices[f[1]].x(), m.vertices[f[2]].x()});
+        std::uint64_t msk = xRangeMask(minX, maxX);
+        for (int iz = r.z0; iz <= r.z1; ++iz) {
+            for (int iy = r.y0; iy <= r.y1; ++iy) binMask[static_cast<size_t>(iz) * ny + iy] |= msk;
+        }
+    }
 
     FaceRect rectFor(const Mesh &m, int fi) const {
         const Face &f = m.faces[fi];
@@ -316,10 +345,12 @@ struct SkinRays {
         double target = std::clamp(static_cast<double>(m.faces.size()) * 0.5, 64.0, 2048.0);
         ny = std::clamp(static_cast<int>(std::round(std::sqrt(target * ratio))), 8, 128);
         nz = std::clamp(static_cast<int>(std::round(std::sqrt(target / ratio))), 8, 128);
+        invX = 64.0 / std::max(hi.x() - lo.x(), 1e-6);
         invY = static_cast<double>(ny) / sy;
         invZ = static_cast<double>(nz) / sz;
 
         bins.assign(static_cast<size_t>(ny) * static_cast<size_t>(nz), {});
+        binMask.assign(static_cast<size_t>(ny) * static_cast<size_t>(nz), 0);
         faceRects.resize(m.faces.size());
         for (int fi = 0; fi < static_cast<int>(m.faces.size()); ++fi) {
             FaceRect r = rectFor(m, fi);
@@ -327,6 +358,7 @@ struct SkinRays {
             for (int iz = r.z0; iz <= r.z1; ++iz) {
                 for (int iy = r.y0; iy <= r.y1; ++iy) bins[static_cast<size_t>(iz) * ny + iy].push_back(fi);
             }
+            markSwept(m, fi, r);
         }
     }
 
@@ -356,6 +388,7 @@ struct SkinRays {
                 for (int iy = newR.y0; iy <= newR.y1; ++iy) bins[static_cast<size_t>(iz) * ny + iy].push_back(fi);
             }
             faceRects[fi] = newR;
+            markSwept(m, fi, newR);
         }
     }
 
@@ -364,7 +397,10 @@ struct SkinRays {
         if (p.x() < lo.x() || p.x() > hi.x() || p.y() < lo.y() || p.y() > hi.y() || p.z() < lo.z() || p.z() > hi.z()) return false;
         int iy = std::clamp(static_cast<int>(std::floor((p.y() - lo.y()) * invY)), 0, ny - 1);
         int iz = std::clamp(static_cast<int>(std::floor((p.z() - lo.z()) * invZ)), 0, nz - 1);
-        const auto &cell = bins[static_cast<size_t>(iz) * ny + iy];
+        size_t bIdx = static_cast<size_t>(iz) * ny + iy;
+        int sx = std::clamp(static_cast<int>(std::floor((p.x() - lo.x()) * invX)), 0, 63);
+        if ((binMask[bIdx] >> sx) == 0) return false;
+        const auto &cell = bins[bIdx];
 
         const Vec3 dir(1.0, 0.0, 0.0);
         int hits = 0;
