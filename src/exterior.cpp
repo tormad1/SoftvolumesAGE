@@ -494,6 +494,31 @@ struct SkinWorkspace {
     std::vector<Vec3> prevBase;
     std::vector<double> prevLift;
     std::vector<double> lift;
+    std::uint64_t prevTopoHash = 0;
+
+    static std::uint64_t hashTopo(const Mesh &m) {
+        std::uint64_t h = 14695981039346656037ULL;
+        auto mix = [&](std::uint64_t v) { h ^= v; h *= 1099511628211ULL; };
+        mix(static_cast<std::uint64_t>(m.vertices.size()));
+        mix(static_cast<std::uint64_t>(m.faces.size()));
+        for (const auto &f : m.faces) {
+            mix(static_cast<std::uint64_t>(f[0]));
+            mix(static_cast<std::uint64_t>(f[1]));
+            mix(static_cast<std::uint64_t>(f[2]));
+        }
+        return h;
+    }
+
+    //reset cached rays and history whenever base mesh topology changes
+    void syncTopology(const Mesh &base) {
+        std::uint64_t h = hashTopo(base);
+        if (h != prevTopoHash) {
+            rays.clear();
+            prevBase.clear();
+            prevLift.clear();
+            prevTopoHash = h;
+        }
+    }
 
     void prepareObstacles(const std::vector<Mesh> &obstacles) {
         obsBvhs.resize(obstacles.size());
@@ -576,6 +601,7 @@ SkinResult visualSkin(const SkinRequest &req) {
 
     for (const auto &rr : req.flesh) {
         if (rr.mesh.faces.empty()) continue;
+        gSkinWs.syncTopology(rr.mesh);
         Mesh lifted = liftSheet(rr.mesh, obstacles, req.clearance);
 
         //fast second pass using SkinRays + ObstacleGroups to catch any remaining exposed obstacle points
