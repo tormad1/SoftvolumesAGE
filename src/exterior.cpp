@@ -489,6 +489,7 @@ struct ObstacleGroups {
 
 struct SkinWorkspace {
     LiftContacts broad;
+    SkinRays rays;
     std::vector<detail::SurfaceIndex> obsBvhs;
     std::vector<Vec3> prevBase;
     std::vector<double> prevLift;
@@ -554,6 +555,64 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
     liftContact(skin, activeMeshes, clearance);
     gSkinWs.remember(baseFlesh);
     return skin;
+}
+
+//interactive Visual skin wrap: lift copies of flesh meshes over protruding bones and extra solids using SkinRays + ObstacleGroups
+SkinResult visualSkin(const SkinRequest &req) {
+    SkinResult out;
+    std::vector<Mesh> obstacles;
+    for (const auto &bn : req.bones) {
+        Mesh sol = detail::solidSupport(bn);
+        if (!sol.faces.empty()) obstacles.push_back(std::move(sol));
+    }
+    for (const auto &ex : req.extraSolids) {
+        if (!ex.mesh.faces.empty()) obstacles.push_back(ex.mesh);
+    }
+
+    if (req.flesh.empty()) {
+        for (const auto &obs : obstacles) appendInto(out.skin, obs);
+        return out;
+    }
+
+    for (const auto &rr : req.flesh) {
+        if (rr.mesh.faces.empty()) continue;
+        Mesh lifted = liftSheet(rr.mesh, obstacles, req.clearance);
+
+        //fast second pass using SkinRays + ObstacleGroups to catch any remaining exposed obstacle points
+        if (!obstacles.empty()) {
+            gSkinWs.rays.fill(lifted);
+            detail::SurfaceIndex skinBvh;
+            if (!detail::verifiedPose(lifted, skinBvh)) skinBvh = detail::SurfaceIndex(lifted);
+            std::vector<double> extra(lifted.vertices.size(), 0.0);
+
+            for (const auto &obs : obstacles) {
+                ObstacleGroups og;
+                og.build(obs);
+                auto pts = og.exposed(obs, gSkinWs.rays, skinBvh, req.clearance);
+                for (const auto &pt : pts) {
+                    detail::ContactHit hit = skinBvh.queryContact(pt);
+                    double protrude = hit.signedDist + req.clearance;
+                    if (protrude <= 0.0 || hit.face < 0) continue;
+                    const Face &f = lifted.faces[hit.face];
+                    double wSum = std::max(hit.bary.squaredNorm(), 1e-6);
+                    for (int k = 0; k < 3; ++k) {
+                        double w = std::clamp(hit.bary[k], 0.0, 1.0);
+                        extra[f[k]] = std::max(extra[f[k]], protrude * (w / wSum));
+                    }
+                }
+            }
+            bool moved = false;
+            for (size_t i = 0; i < lifted.vertices.size(); ++i) {
+                if (extra[i] > 0.0) {
+                    lifted.vertices[i] += extra[i] * lifted.normals[i];
+                    moved = true;
+                }
+            }
+            if (moved) detail::computeNormals(lifted);
+        }
+        appendInto(out.skin, lifted);
+    }
+    return out;
 }
 
 }
@@ -639,6 +698,8 @@ SkinResult wrapSkin(const SkinRequest &req) {
         }
     }
     if (!out.ok()) return out;
+
+    if (req.quality == SkinQuality::Visual) return visualSkin(req);
 
     std::vector<Mesh> solids;
     solids.reserve(req.flesh.size() + req.bones.size() + req.extraSolids.size());
