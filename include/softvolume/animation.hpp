@@ -1,6 +1,8 @@
 #pragma once
 
 #include <softvolume/softvolume.hpp>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace softvolume {
@@ -8,6 +10,48 @@ namespace softvolume {
 enum class SkinQuality {
     Checked,
     Visual,
+};
+
+enum class PoseQuality {
+    Full,
+    Preview,
+    Adaptive,
+    Live,
+};
+
+enum class PosePass {
+    Initial,
+    Full,
+    Preview,
+    Fallback,
+    Rigid,
+    Adaptive,
+    Live,
+};
+
+struct PoseResult {
+    ReconstructionResult reconstruction;
+    PosePass pass = PosePass::Initial;
+    bool displayOnly = false;
+    std::string fallbackReason;
+};
+
+//stateful sequence solver reusing mesh topology and factorizations across moving poses
+class PoseSolver {
+public:
+    PoseSolver();
+    ~PoseSolver();
+    PoseSolver(PoseSolver &&) noexcept;
+    PoseSolver &operator=(PoseSolver &&) noexcept;
+    PoseSolver(const PoseSolver &) = delete;
+    PoseSolver &operator=(const PoseSolver &) = delete;
+
+    void reset();
+    PoseResult solve(const ReconstructionRequest &req, PoseQuality quality = PoseQuality::Full);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 };
 
 //additional solid such as a muscle that shapes exterior skin without taking flesh volume
