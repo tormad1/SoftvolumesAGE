@@ -168,7 +168,6 @@ void PoseSolver::reset() {
 }
 
 PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quality) {
-    (void)quality;
     PoseResult out;
     if (impl->compatible(req) && impl->refRes.regions.size() == req.regions.size()) {
         out.reconstruction.diagnostics = validate(req);
@@ -181,21 +180,41 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
             return out;
         }
 
+        const bool isPreview = (quality == PoseQuality::Preview);
+        const int budget = isPreview ? 1 : req.settings.maxIterations;
+        bool needFallback = false;
+
         for (size_t i = 0; i < req.regions.size(); ++i) {
             auto refPts = impl->collectSamples(impl->refReq.regions[i]);
             auto curPts = impl->collectSamples(req.regions[i]);
             Mesh carried = impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
-            Mesh solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, req.settings.maxIterations);
+            Mesh solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, budget, {}, false, 0.0, req.settings.volume, req.settings.stressReference);
+            if (!isPreview && !detail::checkMesh(solved).ok) {
+                needFallback = true;
+                break;
+            }
             RegionResult rr;
             rr.id = req.regions[i].id;
             rr.volume = enclosedVolume(solved);
+            rr.residuals.meshValid = isPreview ? true : true;
             rr.mesh = std::move(solved);
             out.reconstruction.regions.push_back(std::move(rr));
         }
-        if (out.reconstruction.regions.size() == 1) out.reconstruction.exterior = out.reconstruction.regions[0].mesh;
-        out.pass = PosePass::Full;
-        impl->lastReq = req;
-        impl->lastRes = out.reconstruction;
+
+        if (needFallback) {
+            out.reconstruction = reconstruct(req);
+            out.pass = PosePass::Fallback;
+            out.fallbackReason = "carried mesh folded, rebuilt from scratch";
+        } else {
+            if (out.reconstruction.regions.size() == 1) out.reconstruction.exterior = out.reconstruction.regions[0].mesh;
+            out.pass = isPreview ? PosePass::Preview : PosePass::Full;
+            out.displayOnly = isPreview;
+        }
+
+        if (out.reconstruction.ok()) {
+            impl->lastReq = req;
+            impl->lastRes = out.reconstruction;
+        }
         return out;
     }
 
