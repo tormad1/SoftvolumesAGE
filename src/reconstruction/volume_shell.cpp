@@ -30,7 +30,7 @@ struct SurfaceEnergy {
     using SpMat = Eigen::SparseMatrix<double>;
     SpMat base;
     Eigen::VectorXd mass;
-    Eigen::SimplicialLDLT<SpMat> ldlt;
+    PoseFactors factors;
     bool ready = false;
 
     void init(const Mesh &m, double bendScale = 0.25) {
@@ -46,13 +46,11 @@ struct SurfaceEnergy {
         //floor diagonal shift so flat patches never trip NumericalIssue in SimplicialLDLT
         for (int i = 0; i < diagExtra.size(); ++i) A.coeffRef(i, i) += std::max(diagExtra[i], 1e-9);
         A.makeCompressed();
-        ldlt.analyzePattern(A);
-        ldlt.factorize(A);
-        ready = (ldlt.info() == Eigen::Success);
+        ready = factors.factor(A);
         return ready;
     }
 
-    Eigen::MatrixXd solve(const Eigen::MatrixXd &rhs) const { return ldlt.solve(rhs); }
+    Eigen::MatrixXd solve(const Eigen::MatrixXd &rhs) const { return factors.solve(rhs); }
 };
 
 //fnv1a hash over mesh topology and rest positions for single entry shell cache

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "softvolume/softvolume.hpp"
+#include <Eigen/SparseCholesky>
 #include <Eigen/SparseCore>
 #include <algorithm>
 #include <cmath>
@@ -85,6 +86,30 @@ struct SurfaceMetric {
         A.makeCompressed();
         return A;
     }
+};
+
+//reusable symbolic ordering for SimplicialLDLT across poses sharing the same mesh connectivity
+//https://en.wikipedia.org/wiki/Cholesky_decomposition
+struct PoseFactors {
+    using SpMat = Eigen::SparseMatrix<double>;
+    Eigen::SimplicialLDLT<SpMat> ldlt;
+    int analyzedRows = 0;
+    Eigen::Index analyzedNnz = 0;
+    bool ready = false;
+
+    bool factor(const SpMat &A) {
+        if (analyzedRows != A.rows() || analyzedNnz != A.nonZeros()) {
+            ldlt.analyzePattern(A);
+            analyzedRows = static_cast<int>(A.rows());
+            analyzedNnz = A.nonZeros();
+        }
+        ldlt.factorize(A);
+        ready = (ldlt.info() == Eigen::Success);
+        return ready;
+    }
+
+    Eigen::MatrixXd solve(const Eigen::MatrixXd &rhs) const { return ldlt.solve(rhs); }
+    Eigen::VectorXd solveVec(const Eigen::VectorXd &rhs) const { return ldlt.solve(rhs); }
 };
 
 }
