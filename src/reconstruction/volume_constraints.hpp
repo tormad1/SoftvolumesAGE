@@ -1,6 +1,7 @@
 #pragma once
 
 #include "softvolume/softvolume.hpp"
+#include "reconstruction/surface_metric.hpp"
 #include <vector>
 
 namespace softvolume::detail {
@@ -23,5 +24,8 @@ std::vector<Vec3> contactForces(const Mesh &m, const std::vector<ShellContact> &
 
 //active set projection enforcing contacts and shared volume pressure multiplier
 double projectVolumeContacts(Mesh &m, const std::vector<ShellContact> &contacts, double targetVol, int iters = 10);
+
+//schur complement contact + volume projection reusing factored shell stiffness
+double projectFactoredContacts(Mesh &m, const PoseFactors &factors, const std::vector<ShellContact> &contacts, std::vector<unsigned char> &warmActive, double targetVol, int iters = 6);
 
 }

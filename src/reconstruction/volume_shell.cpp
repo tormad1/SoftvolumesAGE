@@ -366,6 +366,7 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
     Eigen::MatrixXd prevR = Eigen::MatrixXd::Zero(nv, 3);
     bool havePrevR = false;
     double omega = 1.0;
+    std::vector<unsigned char> warmActive(contacts.size(), 0);
 
     for (int it = 0; it < iters; ++it) {
         topologyStudy().shellIters++;
@@ -397,7 +398,7 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
 
         Eigen::MatrixXd blended = curX + omega * curR;
         for (int i = 0; i < nv; ++i) m.vertices[i] = blended.row(i).transpose();
-        projectVolumeContacts(m, contacts, targetVol, 8);
+        projectFactoredContacts(m, en.factors, contacts, warmActive, targetVol, 4);
 
         //smooth local volume transfer weight so displaced flesh bulges near contacts first
         //fixed divide by zero when default transport == 0

@@ -1,6 +1,7 @@
 #include "reconstruction/volume_constraints.hpp"
 #include "internal.hpp"
 
+#include <Eigen/Cholesky>
 #include <algorithm>
 #include <cmath>
 
@@ -98,6 +99,97 @@ double projectVolumeContacts(Mesh &m, const std::vector<ShellContact> &contacts,
         for (int i = 0; i < nv; ++i) {
             if (!fixed[i]) m.vertices[i] += lam * grad[i];
         }
+    }
+
+    computeNormals(m);
+    return lastPressure;
+}
+
+//coupled contact and volume projection using small schur complement over active contacts
+//https://en.wikipedia.org/wiki/Schur_complement
+double projectFactoredContacts(Mesh &m, const PoseFactors &factors, const std::vector<ShellContact> &contacts, std::vector<unsigned char> &warmActive, double targetVol, int iters) {
+    if (!factors.ready || m.vertices.empty() || contacts.size() > 48) {
+        return projectVolumeContacts(m, contacts, targetVol, iters);
+    }
+    const int nv = static_cast<int>(m.vertices.size());
+    if (warmActive.size() != contacts.size()) warmActive.assign(contacts.size(), 0);
+
+    double lastPressure = 0.0;
+    for (int it = 0; it < iters; ++it) {
+        std::vector<int> act;
+        for (size_t ci = 0; ci < contacts.size(); ++ci) {
+            const auto &c = contacts[ci];
+            if (c.vert < 0 || c.vert >= nv) continue;
+            double pen = (c.target - m.vertices[c.vert]).dot(c.normal);
+            if (c.pinned || pen > 1e-7 || warmActive[ci]) {
+                act.push_back(static_cast<int>(ci));
+                warmActive[ci] = 1;
+            }
+        }
+
+        const bool useVol = (targetVol > 0.0);
+        const int nAct = static_cast<int>(act.size());
+        const int dim = nAct + (useVol ? 1 : 0);
+        if (dim == 0) break;
+
+        //solve compliance basis columns A^-1 g_k for each active constraint
+        std::vector<Eigen::MatrixXd> basis(dim, Eigen::MatrixXd::Zero(nv, 3));
+        Eigen::VectorXd gap = Eigen::VectorXd::Zero(dim);
+        for (int a = 0; a < nAct; ++a) {
+            const auto &c = contacts[act[a]];
+            Eigen::VectorXd e = Eigen::VectorXd::Zero(nv);
+            e[c.vert] = 1.0;
+            Eigen::VectorXd col = factors.solveVec(e);
+            basis[a] = col * c.normal.transpose();
+            gap[a] = (c.target - m.vertices[c.vert]).dot(c.normal);
+        }
+
+        std::vector<Vec3> gV;
+        if (useVol) {
+            gV = volumeGradient(m);
+            Eigen::MatrixXd gMat(nv, 3);
+            for (int i = 0; i < nv; ++i) gMat.row(i) = gV[i].transpose();
+            basis[nAct] = factors.solve(gMat);
+            gap[nAct] = targetVol - signedVolumeRaw(m);
+        }
+
+        //assemble small dim x dim schur compliance matrix S_ij = <c_i, A^-1 c_j>
+        Eigen::MatrixXd S = Eigen::MatrixXd::Zero(dim, dim);
+        for (int i = 0; i < nAct; ++i) {
+            const auto &ci = contacts[act[i]];
+            for (int j = 0; j < dim; ++j) S(i, j) = basis[j].row(ci.vert).dot(ci.normal.transpose());
+        }
+        if (useVol) {
+            for (int j = 0; j < dim; ++j) {
+                double s = 0.0;
+                for (int vi = 0; vi < nv; ++vi) s += gV[vi].dot(basis[j].row(vi).transpose());
+                S(nAct, j) = s;
+            }
+        }
+        S = 0.5 * (S + S.transpose());
+        for (int i = 0; i < dim; ++i) S(i, i) += 1e-9;
+
+        Eigen::LDLT<Eigen::MatrixXd> schur(S);
+        if (schur.info() != Eigen::Success) return projectVolumeContacts(m, contacts, targetVol, iters);
+        Eigen::VectorXd mu = schur.solve(gap);
+
+        //drop unilateral contacts that want negative (pulling) force
+        bool dropped = false;
+        for (int a = 0; a < nAct; ++a) {
+            int ci = act[a];
+            if (!contacts[ci].pinned && mu[a] < 0.0) {
+                warmActive[ci] = 0;
+                mu[a] = 0.0;
+                dropped = true;
+            }
+        }
+        if (dropped) continue;
+
+        for (int j = 0; j < dim; ++j) {
+            for (int vi = 0; vi < nv; ++vi) m.vertices[vi] += mu[j] * basis[j].row(vi).transpose();
+        }
+        if (useVol) lastPressure = mu[nAct];
+        if (gap.lpNorm<Eigen::Infinity>() < 1e-5) break;
     }
 
     computeNormals(m);
