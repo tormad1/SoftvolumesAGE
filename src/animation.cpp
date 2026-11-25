@@ -1,18 +1,94 @@
 #include <softvolume/animation.hpp>
 #include "internal.hpp"
 #include "rigid_motion.hpp"
+#include "reconstruction/surface_metric.hpp"
 
+#include <Eigen/SparseCholesky>
 #include <algorithm>
 #include <limits>
 #include <vector>
 
 namespace softvolume {
 
+//smooth harmonic displacement carrier solving (L + W) d = W * samples across joints without tearing
+//https://en.wikipedia.org/wiki/Harmonic_function
+//https://en.wikipedia.org/wiki/Laplace%27s_equation
+struct PointMotion {
+    using SpMat = Eigen::SparseMatrix<double>;
+    std::vector<int> sampleVerts;
+    std::vector<double> sampleWeights;
+    Eigen::SimplicialLDLT<SpMat> ldlt;
+    bool ready = false;
+
+    void bind(const Mesh &refMesh, const std::vector<Vec3> &refSamples) {
+        ready = false;
+        const int nv = static_cast<int>(refMesh.vertices.size());
+        if (nv == 0 || refMesh.faces.empty() || refSamples.empty()) return;
+
+        detail::SurfaceMetric sm = detail::SurfaceMetric::build(refMesh);
+        detail::SurfaceIndex bvh(refMesh);
+
+        sampleVerts.assign(refSamples.size(), -1);
+        sampleWeights.assign(refSamples.size(), 0.0);
+        Eigen::VectorXd diagW = Eigen::VectorXd::Constant(nv, 1e-6);
+
+        for (size_t i = 0; i < refSamples.size(); ++i) {
+            detail::ClosestHit hit = bvh.query(refSamples[i]);
+            if (hit.face < 0) continue;
+            const Face &f = refMesh.faces[hit.face];
+            int bestC = (hit.bary[0] >= hit.bary[1] && hit.bary[0] >= hit.bary[2]) ? f[0] : (hit.bary[1] >= hit.bary[2] ? f[1] : f[2]);
+            double w = std::max(sm.mass[bestC], 1e-4) * 20.0;
+            sampleVerts[i] = bestC;
+            sampleWeights[i] = w;
+            diagW[bestC] += w;
+        }
+
+        SpMat A = sm.L;
+        for (int i = 0; i < nv; ++i) A.coeffRef(i, i) += diagW[i];
+        A.makeCompressed();
+        ldlt.compute(A);
+        ready = (ldlt.info() == Eigen::Success);
+    }
+
+    Mesh carry(const Mesh &refMesh, const std::vector<Vec3> &refSamples, const std::vector<Vec3> &curSamples) const {
+        Mesh out = refMesh;
+        if (!ready || refSamples.size() != curSamples.size()) return out;
+        const int nv = static_cast<int>(refMesh.vertices.size());
+        Eigen::MatrixXd rhs = Eigen::MatrixXd::Zero(nv, 3);
+        for (size_t i = 0; i < sampleVerts.size(); ++i) {
+            int vi = sampleVerts[i];
+            if (vi < 0) continue;
+            rhs.row(vi) += sampleWeights[i] * (curSamples[i] - refSamples[i]).transpose();
+        }
+        Eigen::MatrixXd disp = ldlt.solve(rhs);
+        for (int i = 0; i < nv; ++i) out.vertices[i] += disp.row(i).transpose();
+        detail::computeNormals(out);
+        return out;
+    }
+};
+
 //pimpl holding sequence binding signature and reference pose state across frames
 struct PoseSolver::Impl {
     bool hasRef = false;
     ReconstructionRequest refReq;
     ReconstructionResult refRes;
+    std::vector<PointMotion> motions;
+
+    static std::vector<Vec3> collectSamples(const Region &reg) {
+        std::vector<Vec3> pts;
+        for (const auto &bn : reg.bones) {
+            for (const auto &v : bn.mesh.vertices) pts.push_back(v);
+        }
+        for (const auto &pt : reg.points) pts.push_back(pt.position);
+        return pts;
+    }
+
+    void bindMotions() {
+        motions.resize(refRes.regions.size());
+        for (size_t i = 0; i < refRes.regions.size() && i < refReq.regions.size(); ++i) {
+            motions[i].bind(refRes.regions[i].mesh, collectSamples(refReq.regions[i]));
+        }
+    }
 
     //check if a new pose matches the bound region, bone, and control point layout
     bool compatible(const ReconstructionRequest &req) const {
@@ -34,34 +110,6 @@ struct PoseSolver::Impl {
         }
         return true;
     }
-    //hacky first carry idea: bind each reference vertex to its nearest bone and apply rigid bone transform
-    //spoiler: tears ugly seams at every joint where neighboring vertices pick different bones (issue 19)
-    Mesh carryByNearestBone(const Region &refReg, const Region &curReg, const Mesh &refMesh) const {
-        Mesh out = refMesh;
-        if (refReg.bones.empty() || curReg.bones.size() != refReg.bones.size()) return out;
-
-        std::vector<detail::RigidMotion> xforms(refReg.bones.size());
-        std::vector<detail::SurfaceIndex> refBvhs(refReg.bones.size());
-        for (size_t bi = 0; bi < refReg.bones.size(); ++bi) {
-            xforms[bi] = detail::fitRigidMotion(refReg.bones[bi].mesh.vertices, curReg.bones[bi].mesh.vertices);
-            if (!refReg.bones[bi].isDot()) refBvhs[bi] = detail::SurfaceIndex(refReg.bones[bi].mesh);
-        }
-
-        for (size_t vi = 0; vi < out.vertices.size(); ++vi) {
-            int bestBone = 0;
-            double bestD = std::numeric_limits<double>::infinity();
-            for (size_t bi = 0; bi < refReg.bones.size(); ++bi) {
-                double d = refReg.bones[bi].isDot() ? (out.vertices[vi] - refReg.bones[bi].mesh.vertices[0]).norm() : refBvhs[bi].unsignedDistance(out.vertices[vi]);
-                if (d < bestD) {
-                    bestD = d;
-                    bestBone = static_cast<int>(bi);
-                }
-            }
-            out.vertices[vi] = xforms[bestBone].apply(out.vertices[vi]);
-        }
-        detail::computeNormals(out);
-        return out;
-    }
 };
 
 PoseSolver::PoseSolver() : impl(std::make_unique<Impl>()) {}
@@ -73,6 +121,7 @@ void PoseSolver::reset() {
     impl->hasRef = false;
     impl->refReq = {};
     impl->refRes = {};
+    impl->motions.clear();
 }
 
 PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quality) {
@@ -82,7 +131,9 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         out.reconstruction.diagnostics = validate(req);
         if (!out.reconstruction.ok()) return out;
         for (size_t i = 0; i < req.regions.size(); ++i) {
-            Mesh carried = impl->carryByNearestBone(impl->refReq.regions[i], req.regions[i], impl->refRes.regions[i].mesh);
+            auto refPts = Impl::collectSamples(impl->refReq.regions[i]);
+            auto curPts = Impl::collectSamples(req.regions[i]);
+            Mesh carried = impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
             Mesh solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, req.settings.maxIterations);
             RegionResult rr;
             rr.id = req.regions[i].id;
@@ -100,6 +151,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
     if (out.reconstruction.ok()) {
         impl->refReq = req;
         impl->refRes = out.reconstruction;
+        impl->bindMotions();
         impl->hasRef = true;
     }
     return out;
