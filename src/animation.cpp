@@ -74,7 +74,41 @@ struct PoseSolver::Impl {
     bool hasRef = false;
     ReconstructionRequest refReq;
     ReconstructionResult refRes;
+    ReconstructionRequest lastReq;
+    ReconstructionResult lastRes;
     std::vector<PointMotion> motions;
+
+    static std::vector<Vec3> allPosePoints(const Region &reg) {
+        std::vector<Vec3> pts;
+        for (const auto &bn : reg.bones) {
+            for (const auto &v : bn.mesh.vertices) pts.push_back(v);
+        }
+        for (const auto &pt : reg.points) pts.push_back(pt.position);
+        return pts;
+    }
+
+    //if every bone and control point moved purely rigidly from last frame, carry the solved mesh directly
+    bool carryFit(const ReconstructionRequest &req, ReconstructionResult &out) const {
+        if (!hasRef || lastRes.regions.size() != req.regions.size() || lastReq.regions.size() != req.regions.size()) return false;
+        ReconstructionResult carried;
+        for (size_t i = 0; i < req.regions.size(); ++i) {
+            auto prevPts = allPosePoints(lastReq.regions[i]);
+            auto curPts = allPosePoints(req.regions[i]);
+            if (prevPts.size() != curPts.size() || prevPts.empty()) return false;
+            detail::RigidMotion rm = detail::fitRigidMotion(prevPts, curPts);
+            double maxErr = 0.0;
+            for (size_t k = 0; k < prevPts.size(); ++k) maxErr = std::max(maxErr, (rm.apply(prevPts[k]) - curPts[k]).norm());
+            if (maxErr > 1e-6) return false;
+
+            RegionResult rr = lastRes.regions[i];
+            for (auto &v : rr.mesh.vertices) v = rm.apply(v);
+            for (auto &n : rr.mesh.normals) n = rm.rotation * n;
+            carried.regions.push_back(std::move(rr));
+        }
+        if (carried.regions.size() == 1) carried.exterior = carried.regions[0].mesh;
+        out = std::move(carried);
+        return true;
+    }
 
     std::vector<Vec3> collectSamples(const Region &reg) const {
         std::vector<Vec3> pts;
@@ -128,6 +162,8 @@ void PoseSolver::reset() {
     impl->hasRef = false;
     impl->refReq = {};
     impl->refRes = {};
+    impl->lastReq = {};
+    impl->lastRes = {};
     impl->motions.clear();
 }
 
@@ -137,6 +173,14 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
     if (impl->compatible(req) && impl->refRes.regions.size() == req.regions.size()) {
         out.reconstruction.diagnostics = validate(req);
         if (!out.reconstruction.ok()) return out;
+
+        if (impl->carryFit(req, out.reconstruction)) {
+            out.pass = PosePass::Rigid;
+            impl->lastReq = req;
+            impl->lastRes = out.reconstruction;
+            return out;
+        }
+
         for (size_t i = 0; i < req.regions.size(); ++i) {
             auto refPts = impl->collectSamples(impl->refReq.regions[i]);
             auto curPts = impl->collectSamples(req.regions[i]);
@@ -150,6 +194,8 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         }
         if (out.reconstruction.regions.size() == 1) out.reconstruction.exterior = out.reconstruction.regions[0].mesh;
         out.pass = PosePass::Full;
+        impl->lastReq = req;
+        impl->lastRes = out.reconstruction;
         return out;
     }
 
@@ -158,6 +204,8 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
     if (out.reconstruction.ok()) {
         impl->refReq = req;
         impl->refRes = out.reconstruction;
+        impl->lastReq = req;
+        impl->lastRes = out.reconstruction;
         impl->bindMotions();
         impl->hasRef = true;
     }
