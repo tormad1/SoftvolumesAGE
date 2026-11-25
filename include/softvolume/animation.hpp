@@ -39,7 +39,7 @@ struct PoseResult {
 //stateful sequence solver reusing mesh topology and factorizations across moving poses
 class PoseSolver {
 public:
-    PoseSolver();
+    explicit PoseSolver(std::vector<Id> independentIds = {});
     ~PoseSolver();
     PoseSolver(PoseSolver &&) noexcept;
     PoseSolver &operator=(PoseSolver &&) noexcept;

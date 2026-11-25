@@ -6,6 +6,7 @@
 #include <Eigen/SparseCholesky>
 #include <algorithm>
 #include <limits>
+#include <unordered_set>
 #include <vector>
 
 namespace softvolume {
@@ -69,17 +70,21 @@ struct PointMotion {
 
 //pimpl holding sequence binding signature and reference pose state across frames
 struct PoseSolver::Impl {
+    std::unordered_set<Id> independentIds;
     bool hasRef = false;
     ReconstructionRequest refReq;
     ReconstructionResult refRes;
     std::vector<PointMotion> motions;
 
-    static std::vector<Vec3> collectSamples(const Region &reg) {
+    std::vector<Vec3> collectSamples(const Region &reg) const {
         std::vector<Vec3> pts;
         for (const auto &bn : reg.bones) {
             for (const auto &v : bn.mesh.vertices) pts.push_back(v);
         }
-        for (const auto &pt : reg.points) pts.push_back(pt.position);
+        //skip independent animated control points so they shape flesh without dragging the rest carrier sheet
+        for (const auto &pt : reg.points) {
+            if (!independentIds.count(pt.id)) pts.push_back(pt.position);
+        }
         return pts;
     }
 
@@ -112,7 +117,9 @@ struct PoseSolver::Impl {
     }
 };
 
-PoseSolver::PoseSolver() : impl(std::make_unique<Impl>()) {}
+PoseSolver::PoseSolver(std::vector<Id> independentIds) : impl(std::make_unique<Impl>()) {
+    for (Id id : independentIds) impl->independentIds.insert(id);
+}
 PoseSolver::~PoseSolver() = default;
 PoseSolver::PoseSolver(PoseSolver &&) noexcept = default;
 PoseSolver &PoseSolver::operator=(PoseSolver &&) noexcept = default;
@@ -131,8 +138,8 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         out.reconstruction.diagnostics = validate(req);
         if (!out.reconstruction.ok()) return out;
         for (size_t i = 0; i < req.regions.size(); ++i) {
-            auto refPts = Impl::collectSamples(impl->refReq.regions[i]);
-            auto curPts = Impl::collectSamples(req.regions[i]);
+            auto refPts = impl->collectSamples(impl->refReq.regions[i]);
+            auto curPts = impl->collectSamples(req.regions[i]);
             Mesh carried = impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
             Mesh solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, req.settings.maxIterations);
             RegionResult rr;
