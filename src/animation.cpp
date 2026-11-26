@@ -2,6 +2,7 @@
 #include "internal.hpp"
 #include "rigid_motion.hpp"
 #include "reconstruction/surface_metric.hpp"
+#include "reconstruction/volume_constraints.hpp"
 
 #include <Eigen/SparseCholesky>
 #include <algorithm>
@@ -181,14 +182,20 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         }
 
         const bool isPreview = (quality == PoseQuality::Preview);
-        const int budget = isPreview ? 1 : req.settings.maxIterations;
+        const bool isAdaptive = (quality == PoseQuality::Adaptive);
+        const int budget = isPreview ? 1 : (isAdaptive ? std::min(req.settings.maxIterations, 4) : req.settings.maxIterations);
         bool needFallback = false;
 
         for (size_t i = 0; i < req.regions.size(); ++i) {
             auto refPts = impl->collectSamples(impl->refReq.regions[i]);
             auto curPts = impl->collectSamples(req.regions[i]);
             Mesh carried = impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
+            if (isAdaptive) detail::clipSurfaceToBones(carried, req.regions[i], req.settings.cellSize * 0.15);
             Mesh solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, budget, {}, false, 0.0, req.settings.volume, req.settings.stressReference);
+            if (isAdaptive) {
+                std::vector<detail::ShellContact> localContacts;
+                detail::projectLocalContacts(solved, localContacts, req.regions[i].targetVolume, 4);
+            }
             if (!isPreview && !detail::checkMesh(solved).ok) {
                 needFallback = true;
                 break;
@@ -196,7 +203,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
             RegionResult rr;
             rr.id = req.regions[i].id;
             rr.volume = enclosedVolume(solved);
-            rr.residuals.meshValid = isPreview ? true : true;
+            rr.residuals.meshValid = true;
             rr.mesh = std::move(solved);
             out.reconstruction.regions.push_back(std::move(rr));
         }
@@ -207,7 +214,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
             out.fallbackReason = "carried mesh folded, rebuilt from scratch";
         } else {
             if (out.reconstruction.regions.size() == 1) out.reconstruction.exterior = out.reconstruction.regions[0].mesh;
-            out.pass = isPreview ? PosePass::Preview : PosePass::Full;
+            out.pass = isPreview ? PosePass::Preview : (isAdaptive ? PosePass::Adaptive : PosePass::Full);
             out.displayOnly = isPreview;
         }
 

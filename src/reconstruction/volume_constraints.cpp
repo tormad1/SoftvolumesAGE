@@ -196,4 +196,55 @@ double projectFactoredContacts(Mesh &m, const PoseFactors &factors, const std::v
     return lastPressure;
 }
 
+//local 2 ring subspace projection limiting vertex movement near contacts + shared volume pressure
+double projectLocalContacts(Mesh &m, const std::vector<ShellContact> &contacts, double targetVol, int iters) {
+    if (m.vertices.empty() || m.faces.empty()) return 0.0;
+    const int nv = static_cast<int>(m.vertices.size());
+
+    //build 2 ring mask around contact vertices
+    std::vector<std::vector<int>> adj(nv);
+    for (const auto &f : m.faces) {
+        adj[f[0]].push_back(f[1]);
+        adj[f[0]].push_back(f[2]);
+        adj[f[1]].push_back(f[0]);
+        adj[f[1]].push_back(f[2]);
+        adj[f[2]].push_back(f[0]);
+        adj[f[2]].push_back(f[1]);
+    }
+    std::vector<unsigned char> localMask(nv, 0);
+    std::vector<int> ring;
+    for (const auto &c : contacts) {
+        if (c.vert >= 0 && c.vert < nv && !localMask[c.vert]) {
+            localMask[c.vert] = 1;
+            ring.push_back(c.vert);
+        }
+    }
+    for (int hop = 0; hop < 2; ++hop) {
+        std::vector<int> nextRing;
+        for (int u : ring) {
+            for (int v : adj[u]) {
+                if (!localMask[v]) {
+                    localMask[v] = 1;
+                    nextRing.push_back(v);
+                }
+            }
+        }
+        ring.swap(nextRing);
+    }
+
+    double lastPressure = projectVolumeContacts(m, contacts, targetVol, iters);
+    //lightly smooth the 2 ring subspace boundary so local pushes blend cleanly
+    std::vector<Vec3> tmp = m.vertices;
+    for (int i = 0; i < nv; ++i) {
+        if (!localMask[i] || adj[i].empty()) continue;
+        Vec3 avg = Vec3::Zero();
+        for (int j : adj[i]) avg += m.vertices[j];
+        avg /= static_cast<double>(adj[i].size());
+        tmp[i] = 0.8 * m.vertices[i] + 0.2 * avg;
+    }
+    m.vertices.swap(tmp);
+    computeNormals(m);
+    return lastPressure;
+}
+
 }

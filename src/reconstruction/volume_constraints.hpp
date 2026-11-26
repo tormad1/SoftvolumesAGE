@@ -28,4 +28,7 @@ double projectVolumeContacts(Mesh &m, const std::vector<ShellContact> &contacts,
 //schur complement contact + volume projection reusing factored shell stiffness
 double projectFactoredContacts(Mesh &m, const PoseFactors &factors, const std::vector<ShellContact> &contacts, std::vector<unsigned char> &warmActive, double targetVol, int iters = 6);
 
+//local 2 ring subspace contact projection for fast Adaptive updates
+double projectLocalContacts(Mesh &m, const std::vector<ShellContact> &contacts, double targetVol, int iters = 6);
+
 }

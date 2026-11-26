@@ -9,6 +9,7 @@ add_library(softvolume_core STATIC
   src/reconstruct.cpp
   src/exterior.cpp
   src/animation.cpp
+  src/surface_clip.cpp
   src/support_volume.cpp
   src/redistribution.cpp
   src/reconstruction/branch_contacts.cpp
