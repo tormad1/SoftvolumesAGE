@@ -73,6 +73,7 @@ struct PointMotion {
 struct PoseSolver::Impl {
     std::unordered_set<Id> independentIds;
     bool hasRef = false;
+    bool lastSettled = false;
     ReconstructionRequest refReq;
     ReconstructionResult refRes;
     ReconstructionRequest lastReq;
@@ -88,9 +89,9 @@ struct PoseSolver::Impl {
         return pts;
     }
 
-    //if every bone and control point moved purely rigidly from last frame, carry the solved mesh directly
+    //if every bone and control point moved purely rigidly from last settled frame, carry directly
     bool carryFit(const ReconstructionRequest &req, ReconstructionResult &out) const {
-        if (!hasRef || lastRes.regions.size() != req.regions.size() || lastReq.regions.size() != req.regions.size()) return false;
+        if (!hasRef || !lastSettled || lastRes.regions.size() != req.regions.size() || lastReq.regions.size() != req.regions.size()) return false;
         ReconstructionResult carried;
         for (size_t i = 0; i < req.regions.size(); ++i) {
             auto prevPts = allPosePoints(lastReq.regions[i]);
@@ -161,6 +162,7 @@ PoseSolver &PoseSolver::operator=(PoseSolver &&) noexcept = default;
 
 void PoseSolver::reset() {
     impl->hasRef = false;
+    impl->lastSettled = false;
     impl->refReq = {};
     impl->refRes = {};
     impl->lastReq = {};
@@ -221,6 +223,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         if (out.reconstruction.ok()) {
             impl->lastReq = req;
             impl->lastRes = out.reconstruction;
+            impl->lastSettled = !out.displayOnly;
         }
         return out;
     }
@@ -232,6 +235,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         impl->refRes = out.reconstruction;
         impl->lastReq = req;
         impl->lastRes = out.reconstruction;
+        impl->lastSettled = true;
         impl->bindMotions();
         impl->hasRef = true;
     }
