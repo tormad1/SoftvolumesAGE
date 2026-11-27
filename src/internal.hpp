@@ -165,6 +165,9 @@ void matchVolume(Mesh &m, double targetVol, int iters = 12);
 Mesh extractDotCentered(const Vec3 &center, double rad, double cs);
 int eulerCharacteristic(const Mesh &m);
 
+//fast validation for an already bound animated pose skipping static topology checks
+std::vector<Diagnostic> validateBoundPose(const ReconstructionRequest &req, const ReconstructionRequest &prev);
+
 //deform a seed shell around bones and control points while keeping target volume
 bool hasClosePins(const Region &reg, double minGap);
 int clipSurfaceToBones(Mesh &m, const Region &reg, double pad);

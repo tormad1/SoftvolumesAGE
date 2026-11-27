@@ -240,5 +240,33 @@ Vec3 GuideSurface::closest(const Vec3 &p) const {
     return best;
 }
 
+//lightweight validation for a pose matching an already validated binding layout
+std::vector<Diagnostic> validateBoundPose(const ReconstructionRequest &req, const ReconstructionRequest &prev) {
+    std::vector<Diagnostic> out;
+    if (req.regions.size() != prev.regions.size()) return validate(req);
+    for (size_t ri = 0; ri < req.regions.size(); ++ri) {
+        const auto &cur = req.regions[ri];
+        const auto &old = prev.regions[ri];
+        if (!std::isfinite(cur.targetVolume) || cur.targetVolume < 0.0) {
+            out.push_back({"neg_volume", "targetVolume must be finite and >= 0", cur.id, 0, true});
+        }
+        for (size_t bi = 0; bi < cur.bones.size(); ++bi) {
+            //skip unchanged bone vertex buffers completely
+            if (bi < old.bones.size() && cur.bones[bi].mesh.vertices == old.bones[bi].mesh.vertices) continue;
+            for (const auto &v : cur.bones[bi].mesh.vertices) {
+                if (!v.allFinite()) {
+                    out.push_back({"non_finite_bone", "bone has nan or inf vertex", cur.id, cur.bones[bi].id, true});
+                    break;
+                }
+            }
+        }
+        for (const auto &pt : cur.points) {
+            if (!pt.position.allFinite()) out.push_back({"non_finite_point", "control point position has nan or inf", cur.id, pt.id, true});
+            if (!std::isfinite(pt.tightness) || pt.tightness < 0.0 || pt.tightness > 1.0) out.push_back({"bad_tightness", "tightness must be finite and in [0, 1]", cur.id, pt.id, true});
+        }
+    }
+    return out;
+}
+
 }
 }

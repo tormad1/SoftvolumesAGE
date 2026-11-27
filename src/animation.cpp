@@ -69,6 +69,26 @@ struct PointMotion {
     }
 };
 
+//per bone cached bvh table skipping refits on static bones between frames
+struct BoundContacts {
+    std::vector<detail::SurfaceIndex> boneBvhs;
+    std::vector<std::vector<Vec3>> lastVerts;
+
+    void sync(const Region &reg) {
+        if (boneBvhs.size() != reg.bones.size()) {
+            boneBvhs.assign(reg.bones.size(), {});
+            lastVerts.assign(reg.bones.size(), {});
+        }
+        for (size_t i = 0; i < reg.bones.size(); ++i) {
+            const auto &bn = reg.bones[i];
+            if (bn.isDot() || bn.mesh.faces.empty()) continue;
+            if (lastVerts[i] == bn.mesh.vertices && !boneBvhs[i].empty()) continue;
+            if (!boneBvhs[i].refit(bn.mesh)) boneBvhs[i] = detail::SurfaceIndex(bn.mesh);
+            lastVerts[i] = bn.mesh.vertices;
+        }
+    }
+};
+
 //pimpl holding sequence binding signature and reference pose state across frames
 struct PoseSolver::Impl {
     std::unordered_set<Id> independentIds;
@@ -79,6 +99,7 @@ struct PoseSolver::Impl {
     ReconstructionRequest lastReq;
     ReconstructionResult lastRes;
     std::vector<PointMotion> motions;
+    std::vector<BoundContacts> boundContacts;
 
     static std::vector<Vec3> allPosePoints(const Region &reg) {
         std::vector<Vec3> pts;
@@ -168,13 +189,16 @@ void PoseSolver::reset() {
     impl->lastReq = {};
     impl->lastRes = {};
     impl->motions.clear();
+    impl->boundContacts.clear();
 }
 
 PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quality) {
     PoseResult out;
     if (impl->compatible(req) && impl->refRes.regions.size() == req.regions.size()) {
-        out.reconstruction.diagnostics = validate(req);
+        out.reconstruction.diagnostics = detail::validateBoundPose(req, impl->lastReq);
         if (!out.reconstruction.ok()) return out;
+        impl->boundContacts.resize(req.regions.size());
+        for (size_t i = 0; i < req.regions.size(); ++i) impl->boundContacts[i].sync(req.regions[i]);
 
         if (impl->carryFit(req, out.reconstruction)) {
             out.pass = PosePass::Rigid;
