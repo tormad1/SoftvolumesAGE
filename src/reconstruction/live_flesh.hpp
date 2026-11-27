@@ -19,4 +19,7 @@ struct LiveMetric {
     Eigen::MatrixXd gradient(const Eigen::MatrixXd &X) const;
 };
 
+//preconditioned live relaxation projecting unilateral contacts and scalar volume pressure
+void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> &contacts, double targetVol, int steps);
+
 }

@@ -38,4 +38,60 @@ Eigen::MatrixXd LiveMetric::gradient(const Eigen::MatrixXd &X) const {
     return lx + bendW * (sm.L * ml);
 }
 
+void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> &contacts, double targetVol, int steps) {
+    if (m.vertices.empty() || m.faces.empty() || lm.invDiag.size() != static_cast<Eigen::Index>(m.vertices.size())) return;
+    const int nv = static_cast<int>(m.vertices.size());
+
+    std::vector<unsigned char> fixed(nv, 0);
+    for (const auto &c : contacts) {
+        if (c.vert >= 0 && c.vert < nv && c.pinned) fixed[c.vert] = 1;
+    }
+
+    Eigen::MatrixXd X(nv, 3);
+    for (int i = 0; i < nv; ++i) X.row(i) = m.vertices[i].transpose();
+
+    for (int s = 0; s < steps; ++s) {
+        Eigen::MatrixXd grad = lm.gradient(X);
+        for (int i = 0; i < nv; ++i) {
+            if (!fixed[i]) X.row(i) -= (0.75 * lm.invDiag[i]) * grad.row(i);
+        }
+
+        //apply contacts
+        for (const auto &c : contacts) {
+            if (c.vert < 0 || c.vert >= nv) continue;
+            Vec3 cur = X.row(c.vert).transpose();
+            if (c.pinned) {
+                X.row(c.vert) = c.target.transpose();
+            } else {
+                double pen = (c.target - cur).dot(c.normal);
+                if (pen > 0.0) X.row(c.vert) = (cur + pen * c.normal).transpose();
+            }
+        }
+
+        for (int i = 0; i < nv; ++i) m.vertices[i] = X.row(i).transpose();
+
+        //project scalar volume pressure through the preconditioned metric D^-1 gV
+        if (targetVol > 0.0) {
+            double err = targetVol - signedVolumeRaw(m);
+            if (std::abs(err) > 1e-6 * std::max(targetVol, 1.0)) {
+                auto gV = volumeGradient(m);
+                double denom = 0.0;
+                for (int i = 0; i < nv; ++i) {
+                    if (!fixed[i]) denom += lm.invDiag[i] * gV[i].squaredNorm();
+                }
+                if (denom > 1e-18) {
+                    double lam = 0.8 * err / denom;
+                    for (int i = 0; i < nv; ++i) {
+                        if (!fixed[i]) {
+                            m.vertices[i] += (lam * lm.invDiag[i]) * gV[i];
+                            X.row(i) = m.vertices[i].transpose();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    computeNormals(m);
+}
+
 }
