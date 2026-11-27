@@ -16,6 +16,7 @@ add_library(softvolume_core STATIC
   src/reconstruction/volume_topology.cpp
   src/reconstruction/volume_constraints.cpp
   src/reconstruction/volume_shell.cpp
+  src/reconstruction/live_flesh.cpp
 )
 target_compile_features(softvolume_core PUBLIC cxx_std_20)
 target_include_directories(softvolume_core PUBLIC
