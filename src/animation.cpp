@@ -3,6 +3,7 @@
 #include "rigid_motion.hpp"
 #include "reconstruction/surface_metric.hpp"
 #include "reconstruction/volume_constraints.hpp"
+#include "reconstruction/live_flesh.hpp"
 
 #include <Eigen/SparseCholesky>
 #include <algorithm>
@@ -100,6 +101,8 @@ struct PoseSolver::Impl {
     ReconstructionResult lastRes;
     std::vector<PointMotion> motions;
     std::vector<BoundContacts> boundContacts;
+    std::vector<detail::LiveMetric> liveMetrics;
+    std::vector<detail::LiveState> liveStates;
 
     static std::vector<Vec3> allPosePoints(const Region &reg) {
         std::vector<Vec3> pts;
@@ -147,8 +150,12 @@ struct PoseSolver::Impl {
 
     void bindMotions() {
         motions.resize(refRes.regions.size());
+        liveMetrics.resize(refRes.regions.size());
+        liveStates.resize(refRes.regions.size());
         for (size_t i = 0; i < refRes.regions.size() && i < refReq.regions.size(); ++i) {
             motions[i].bind(refRes.regions[i].mesh, collectSamples(refReq.regions[i]));
+            liveMetrics[i].build(refRes.regions[i].mesh);
+            liveStates[i].reset(static_cast<int>(refRes.regions[i].mesh.vertices.size()));
         }
     }
 
@@ -209,6 +216,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
 
         const bool isPreview = (quality == PoseQuality::Preview);
         const bool isAdaptive = (quality == PoseQuality::Adaptive);
+        const bool isLive = (quality == PoseQuality::Live);
         const int budget = isPreview ? 1 : (isAdaptive ? std::min(req.settings.maxIterations, 4) : req.settings.maxIterations);
         bool needFallback = false;
 
@@ -216,13 +224,33 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
             auto refPts = impl->collectSamples(impl->refReq.regions[i]);
             auto curPts = impl->collectSamples(req.regions[i]);
             Mesh carried = impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
-            if (isAdaptive) detail::clipSurfaceToBones(carried, req.regions[i], req.settings.cellSize * 0.15);
-            Mesh solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, budget, {}, false, 0.0, req.settings.volume, req.settings.stressReference);
-            if (isAdaptive) {
-                std::vector<detail::ShellContact> localContacts;
-                detail::projectLocalContacts(solved, localContacts, req.regions[i].targetVolume, 4);
+            Mesh solved;
+            if (isLive) {
+                solved = std::move(carried);
+                detail::clipSurfaceToBones(solved, req.regions[i], req.settings.cellSize * 0.1);
+                std::vector<detail::ShellContact> contacts;
+                for (const auto &pt : req.regions[i].points) {
+                    int best = -1;
+                    double bestD2 = std::numeric_limits<double>::infinity();
+                    for (int vi = 0; vi < static_cast<int>(solved.vertices.size()); ++vi) {
+                        double d2 = (solved.vertices[vi] - pt.position).squaredNorm();
+                        if (d2 < bestD2) { bestD2 = d2; best = vi; }
+                    }
+                    if (best >= 0) {
+                        Vec3 n = (best < static_cast<int>(solved.normals.size()) && solved.normals[best].norm() > 1e-9) ? solved.normals[best] : Vec3(0.0, 1.0, 0.0);
+                        contacts.push_back({best, pt.position, n, pt.tightness >= 1.0 - 1e-6});
+                    }
+                }
+                detail::advanceLive(solved, impl->liveMetrics[i], contacts, req.regions[i].targetVolume, 6, &impl->liveStates[i]);
+            } else {
+                if (isAdaptive) detail::clipSurfaceToBones(carried, req.regions[i], req.settings.cellSize * 0.15);
+                solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, budget, {}, false, 0.0, req.settings.volume, req.settings.stressReference);
+                if (isAdaptive) {
+                    std::vector<detail::ShellContact> localContacts;
+                    detail::projectLocalContacts(solved, localContacts, req.regions[i].targetVolume, 4);
+                }
             }
-            if (!isPreview && !detail::checkMesh(solved).ok) {
+            if (!isPreview && !isLive && !detail::checkMesh(solved).ok) {
                 needFallback = true;
                 break;
             }
@@ -240,8 +268,8 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
             out.fallbackReason = "carried mesh folded, rebuilt from scratch";
         } else {
             if (out.reconstruction.regions.size() == 1) out.reconstruction.exterior = out.reconstruction.regions[0].mesh;
-            out.pass = isPreview ? PosePass::Preview : (isAdaptive ? PosePass::Adaptive : PosePass::Full);
-            out.displayOnly = isPreview;
+            out.pass = isLive ? PosePass::Live : (isPreview ? PosePass::Preview : (isAdaptive ? PosePass::Adaptive : PosePass::Full));
+            out.displayOnly = isPreview || isLive;
         }
 
         if (out.reconstruction.ok()) {

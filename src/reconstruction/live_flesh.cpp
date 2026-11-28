@@ -38,7 +38,9 @@ Eigen::MatrixXd LiveMetric::gradient(const Eigen::MatrixXd &X) const {
     return lx + bendW * (sm.L * ml);
 }
 
-void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> &contacts, double targetVol, int steps) {
+//nesterov accelerated preconditioned steps with directional restart when gradient opposes velocity
+//https://en.wikipedia.org/wiki/Stochastic_gradient_descent#Momentum
+void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> &contacts, double targetVol, int steps, LiveState *state) {
     if (m.vertices.empty() || m.faces.empty() || lm.invDiag.size() != static_cast<Eigen::Index>(m.vertices.size())) return;
     const int nv = static_cast<int>(m.vertices.size());
 
@@ -47,28 +49,47 @@ void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> 
         if (c.vert >= 0 && c.vert < nv && c.pinned) fixed[c.vert] = 1;
     }
 
+    LiveState localState;
+    LiveState &st = state ? *state : localState;
+    if (st.vel.rows() != nv || st.vel.cols() != 3) st.reset(nv);
+
     Eigen::MatrixXd X(nv, 3);
     for (int i = 0; i < nv; ++i) X.row(i) = m.vertices[i].transpose();
 
     for (int s = 0; s < steps; ++s) {
-        Eigen::MatrixXd grad = lm.gradient(X);
+        double nextT = 0.5 * (1.0 + std::sqrt(1.0 + 4.0 * st.t * st.t));
+        double beta = std::clamp((st.t - 1.0) / nextT, 0.0, 0.85);
+        st.t = nextT;
+
+        Eigen::MatrixXd Y = X + beta * st.vel;
+        Eigen::MatrixXd grad = lm.gradient(Y);
+
+        //adaptive directional restart if momentum pushes uphill against the gradient
+        double align = (grad.array() * st.vel.array()).sum();
+        if (align > 0.0) {
+            st.reset(nv);
+            Y = X;
+            grad = lm.gradient(Y);
+        }
+
+        Eigen::MatrixXd nextX = Y;
         for (int i = 0; i < nv; ++i) {
-            if (!fixed[i]) X.row(i) -= (0.75 * lm.invDiag[i]) * grad.row(i);
+            if (!fixed[i]) nextX.row(i) -= (0.75 * lm.invDiag[i]) * grad.row(i);
         }
 
         //apply contacts
         for (const auto &c : contacts) {
             if (c.vert < 0 || c.vert >= nv) continue;
-            Vec3 cur = X.row(c.vert).transpose();
+            Vec3 cur = nextX.row(c.vert).transpose();
             if (c.pinned) {
-                X.row(c.vert) = c.target.transpose();
+                nextX.row(c.vert) = c.target.transpose();
             } else {
                 double pen = (c.target - cur).dot(c.normal);
-                if (pen > 0.0) X.row(c.vert) = (cur + pen * c.normal).transpose();
+                if (pen > 0.0) nextX.row(c.vert) = (cur + pen * c.normal).transpose();
             }
         }
 
-        for (int i = 0; i < nv; ++i) m.vertices[i] = X.row(i).transpose();
+        for (int i = 0; i < nv; ++i) m.vertices[i] = nextX.row(i).transpose();
 
         //project scalar volume pressure through the preconditioned metric D^-1 gV
         if (targetVol > 0.0) {
@@ -84,12 +105,15 @@ void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> 
                     for (int i = 0; i < nv; ++i) {
                         if (!fixed[i]) {
                             m.vertices[i] += (lam * lm.invDiag[i]) * gV[i];
-                            X.row(i) = m.vertices[i].transpose();
+                            nextX.row(i) = m.vertices[i].transpose();
                         }
                     }
                 }
             }
         }
+
+        st.vel = nextX - X;
+        X = nextX;
     }
     computeNormals(m);
 }
