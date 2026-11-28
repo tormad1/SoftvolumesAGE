@@ -14,8 +14,14 @@ struct LiveMetric {
     SurfaceMetric sm;
     double bendW = 1e-4;
     Eigen::VectorXd invDiag;
+    std::vector<unsigned char> dirtyVerts;
+    std::vector<std::vector<int>> vertFaces;
 
     void build(const Mesh &m, double bendScale = 0.25);
+    void begin();
+    void markDirty(int v);
+    void assemble(const Mesh &m);
+    void finish();
     Eigen::MatrixXd gradient(const Eigen::MatrixXd &X) const;
 };
 

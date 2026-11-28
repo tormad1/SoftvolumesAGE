@@ -29,6 +29,58 @@ void LiveMetric::build(const Mesh &m, double bendScale) {
         double bound = std::max(l1[i] + bendW * b1[i], 1e-9);
         invDiag[i] = 1.0 / bound;
     }
+
+    dirtyVerts.assign(nv, 0);
+    vertFaces.assign(nv, {});
+    for (int fi = 0; fi < static_cast<int>(m.faces.size()); ++fi) {
+        const Face &f = m.faces[fi];
+        vertFaces[f[0]].push_back(fi);
+        vertFaces[f[1]].push_back(fi);
+        vertFaces[f[2]].push_back(fi);
+    }
+}
+
+void LiveMetric::begin() {
+    std::fill(dirtyVerts.begin(), dirtyVerts.end(), 0);
+}
+
+void LiveMetric::markDirty(int v) {
+    if (v >= 0 && v < static_cast<int>(dirtyVerts.size())) dirtyVerts[v] = 1;
+}
+
+//incrementally update lumped mass and local diagonal bound only on faces touching dirty vertices
+void LiveMetric::assemble(const Mesh &m) {
+    const int nv = static_cast<int>(m.vertices.size());
+    if (nv == 0 || dirtyVerts.size() != static_cast<size_t>(nv)) return;
+    bool any = false;
+    for (unsigned char d : dirtyVerts) {
+        if (d) { any = true; break; }
+    }
+    if (!any) return;
+
+    for (int i = 0; i < nv; ++i) {
+        if (!dirtyVerts[i]) continue;
+        double areaSum = 0.0;
+        for (int fi : vertFaces[i]) {
+            const Face &f = m.faces[fi];
+            areaSum += 0.5 * (m.vertices[f[1]] - m.vertices[f[0]]).cross(m.vertices[f[2]] - m.vertices[f[0]]).norm();
+        }
+        sm.mass[i] = std::max(areaSum / 3.0, 1e-12);
+    }
+}
+
+void LiveMetric::finish() {
+    const int nv = static_cast<int>(sm.mass.size());
+    if (nv == 0) return;
+    Eigen::SparseMatrix<double> absL = sm.L.cwiseAbs();
+    Eigen::VectorXd ones = Eigen::VectorXd::Ones(nv);
+    Eigen::VectorXd l1 = absL * ones;
+    Eigen::VectorXd b1 = absL * (sm.mass.cwiseInverse().cwiseProduct(l1));
+    for (int i = 0; i < nv; ++i) {
+        if (i < static_cast<int>(dirtyVerts.size()) && dirtyVerts[i]) {
+            invDiag[i] = 1.0 / std::max(l1[i] + bendW * b1[i], 1e-9);
+        }
+    }
 }
 
 Eigen::MatrixXd LiveMetric::gradient(const Eigen::MatrixXd &X) const {
