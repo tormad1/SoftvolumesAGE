@@ -559,6 +559,41 @@ MeshCheck checkMesh(const Mesh &m) {
     return checkAndIndex(m, bvh);
 }
 
+//local self intersection check testing only faces incident to modified vertices against the bvh
+bool incidentIntersects(const Mesh &m, const std::vector<int> &verts) {
+    if (verts.empty() || m.faces.empty()) return false;
+    std::vector<unsigned char> mark(m.vertices.size(), 0);
+    for (int v : verts) {
+        if (v >= 0 && v < static_cast<int>(mark.size())) mark[v] = 1;
+    }
+
+    SurfaceIndex bvh(m);
+    if (bvh.empty()) return false;
+    for (int fi = 0; fi < static_cast<int>(m.faces.size()); ++fi) {
+        const Face &f0 = m.faces[fi];
+        if (!mark[f0[0]] && !mark[f0[1]] && !mark[f0[2]]) continue;
+        Box fb;
+        fb.extend(m.vertices[f0[0]]);
+        fb.extend(m.vertices[f0[1]]);
+        fb.extend(m.vertices[f0[2]]);
+        std::array<Vec3, 3> t0 = {m.vertices[f0[0]], m.vertices[f0[1]], m.vertices[f0[2]]};
+
+        for (int fj = 0; fj < static_cast<int>(m.faces.size()); ++fj) {
+            if (fj == fi) continue;
+            const Face &f1 = m.faces[fj];
+            if (shareVert(f0, f1)) continue;
+            Box fb1;
+            fb1.extend(m.vertices[f1[0]]);
+            fb1.extend(m.vertices[f1[1]]);
+            fb1.extend(m.vertices[f1[2]]);
+            if (!fb.intersects(fb1)) continue;
+            std::array<Vec3, 3> t1 = {m.vertices[f1[0]], m.vertices[f1[1]], m.vertices[f1[2]]};
+            if (trisOverlap(t0, t1)) return true;
+        }
+    }
+    return false;
+}
+
 namespace {
 
 std::uint64_t hashMeshQuick(const Mesh &m) {

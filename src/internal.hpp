@@ -94,6 +94,7 @@ void computeNormals(Mesh &mesh);
 //check closed 2-manifold + winding + self-intersections
 MeshCheck checkMesh(const Mesh &m);
 MeshCheck checkAndIndex(const Mesh &m, SurfaceIndex &out);
+bool incidentIntersects(const Mesh &m, const std::vector<int> &verts);
 
 //small thread local cache so wrapSkin reuses fresh verified flesh BVHs without rebuilding them
 void rememberPose(const Mesh &m, const SurfaceIndex &bvh);

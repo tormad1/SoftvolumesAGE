@@ -48,4 +48,8 @@ struct LiveStress {
 //preconditioned live relaxation with nesterov momentum and directional restart
 void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> &contacts, double targetVol, int steps, LiveState *state = nullptr, const LiveStress *stress = nullptr);
 
+//local turnover repair for flipped triangles on tight bends + incident self intersection check
+int unfold(Mesh &m, const std::vector<Vec3> &refNormals, std::vector<int> &repaired);
+bool finishSurface(Mesh &m, const std::vector<Vec3> &refNormals, LiveState *state = nullptr);
+
 }

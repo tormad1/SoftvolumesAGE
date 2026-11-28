@@ -260,6 +260,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                 }
                 impl->liveStresses[i].evaluate(solved);
                 detail::advanceLive(solved, impl->liveMetrics[i], contacts, req.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
+                detail::finishSurface(solved, impl->refRes.regions[i].mesh.normals, &impl->liveStates[i]);
             } else {
                 if (isAdaptive) detail::clipSurfaceToBones(carried, req.regions[i], req.settings.cellSize * 0.15);
                 solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, budget, {}, false, 0.0, req.settings.volume, req.settings.stressReference);

@@ -212,4 +212,63 @@ void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> 
     computeNormals(m);
 }
 
+//detect triangles whose normal flipped past 90 degrees vs reference normal and relax their vertices back out
+int unfold(Mesh &m, const std::vector<Vec3> &refNormals, std::vector<int> &repaired) {
+    repaired.clear();
+    const int nv = static_cast<int>(m.vertices.size());
+    if (nv == 0 || m.faces.empty()) return 0;
+
+    std::vector<unsigned char> flippedVert(nv, 0);
+    int flippedFaces = 0;
+    for (const auto &f : m.faces) {
+        Vec3 fn = (m.vertices[f[1]] - m.vertices[f[0]]).cross(m.vertices[f[2]] - m.vertices[f[0]]);
+        Vec3 rn = (refNormals.size() == static_cast<size_t>(nv)) ? Vec3(refNormals[f[0]] + refNormals[f[1]] + refNormals[f[2]]) : Vec3::Zero();
+        if (fn.squaredNorm() <= 1e-20 || (rn.squaredNorm() > 1e-12 && fn.dot(rn) < 0.0)) {
+            flippedVert[f[0]] = 1;
+            flippedVert[f[1]] = 1;
+            flippedVert[f[2]] = 1;
+            flippedFaces++;
+        }
+    }
+    if (flippedFaces == 0) return 0;
+
+    std::vector<std::vector<int>> adj(nv);
+    for (const auto &f : m.faces) {
+        adj[f[0]].push_back(f[1]);
+        adj[f[0]].push_back(f[2]);
+        adj[f[1]].push_back(f[0]);
+        adj[f[1]].push_back(f[2]);
+        adj[f[2]].push_back(f[0]);
+        adj[f[2]].push_back(f[1]);
+    }
+
+    for (int i = 0; i < nv; ++i) {
+        if (flippedVert[i]) repaired.push_back(i);
+    }
+
+    std::vector<Vec3> next = m.vertices;
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int vi : repaired) {
+            if (adj[vi].empty()) continue;
+            Vec3 avg = Vec3::Zero();
+            for (int nb : adj[vi]) avg += m.vertices[nb];
+            avg /= static_cast<double>(adj[vi].size());
+            next[vi] = 0.5 * m.vertices[vi] + 0.5 * avg;
+        }
+        m.vertices = next;
+    }
+    computeNormals(m);
+    return flippedFaces;
+}
+
+bool finishSurface(Mesh &m, const std::vector<Vec3> &refNormals, LiveState *state) {
+    std::vector<int> repaired;
+    int fixes = unfold(m, refNormals, repaired);
+    if (fixes > 0 && state) {
+        state->reset(static_cast<int>(m.vertices.size()));
+    }
+    if (repaired.empty()) return true;
+    return !incidentIntersects(m, repaired);
+}
+
 }
