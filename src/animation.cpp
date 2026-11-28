@@ -103,6 +103,8 @@ struct PoseSolver::Impl {
     std::vector<BoundContacts> boundContacts;
     std::vector<detail::LiveMetric> liveMetrics;
     std::vector<detail::LiveState> liveStates;
+    std::vector<detail::LiveStress> liveStresses;
+    double liveStressTol = 0.05;
 
     static std::vector<Vec3> allPosePoints(const Region &reg) {
         std::vector<Vec3> pts;
@@ -152,10 +154,13 @@ struct PoseSolver::Impl {
         motions.resize(refRes.regions.size());
         liveMetrics.resize(refRes.regions.size());
         liveStates.resize(refRes.regions.size());
+        liveStresses.resize(refRes.regions.size());
         for (size_t i = 0; i < refRes.regions.size() && i < refReq.regions.size(); ++i) {
             motions[i].bind(refRes.regions[i].mesh, collectSamples(refReq.regions[i]));
             liveMetrics[i].build(refRes.regions[i].mesh);
             liveStates[i].reset(static_cast<int>(refRes.regions[i].mesh.vertices.size()));
+            liveStresses[i].tolerance = liveStressTol;
+            liveStresses[i].bind(refRes.regions[i].mesh);
         }
     }
 
@@ -197,6 +202,13 @@ void PoseSolver::reset() {
     impl->lastRes = {};
     impl->motions.clear();
     impl->boundContacts.clear();
+    impl->liveMetrics.clear();
+    impl->liveStates.clear();
+    impl->liveStresses.clear();
+}
+
+void PoseSolver::setLiveStressTolerance(double tol) {
+    impl->liveStressTol = std::max(0.0, tol);
 }
 
 PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quality) {
@@ -241,7 +253,8 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                         contacts.push_back({best, pt.position, n, pt.tightness >= 1.0 - 1e-6});
                     }
                 }
-                detail::advanceLive(solved, impl->liveMetrics[i], contacts, req.regions[i].targetVolume, 6, &impl->liveStates[i]);
+                impl->liveStresses[i].evaluate(solved);
+                detail::advanceLive(solved, impl->liveMetrics[i], contacts, req.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
             } else {
                 if (isAdaptive) detail::clipSurfaceToBones(carried, req.regions[i], req.settings.cellSize * 0.15);
                 solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, budget, {}, false, 0.0, req.settings.volume, req.settings.stressReference);

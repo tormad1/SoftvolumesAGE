@@ -47,6 +47,7 @@ public:
     PoseSolver &operator=(const PoseSolver &) = delete;
 
     void reset();
+    void setLiveStressTolerance(double tol);
     PoseResult solve(const ReconstructionRequest &req, PoseQuality quality = PoseQuality::Full);
 
 private:

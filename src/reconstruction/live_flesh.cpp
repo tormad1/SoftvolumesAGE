@@ -90,9 +90,50 @@ Eigen::MatrixXd LiveMetric::gradient(const Eigen::MatrixXd &X) const {
     return lx + bendW * (sm.L * ml);
 }
 
+void LiveStress::bind(const Mesh &restMesh) {
+    edges.clear();
+    restEdgeLen.clear();
+    active.assign(restMesh.vertices.size(), 1);
+    for (const auto &f : restMesh.faces) {
+        for (int k = 0; k < 3; ++k) {
+            int a = f[k];
+            int b = f[(k + 1) % 3];
+            if (a < b) {
+                edges.emplace_back(a, b);
+                restEdgeLen.push_back(std::max((restMesh.vertices[a] - restMesh.vertices[b]).norm(), 1e-9));
+            }
+        }
+    }
+}
+
+int LiveStress::evaluate(const Mesh &curMesh) {
+    const int nv = static_cast<int>(curMesh.vertices.size());
+    if (active.size() != static_cast<size_t>(nv)) active.assign(nv, 1);
+    if (tolerance <= 0.0) {
+        std::fill(active.begin(), active.end(), 1);
+        return nv;
+    }
+    std::fill(active.begin(), active.end(), 0);
+    for (size_t e = 0; e < edges.size(); ++e) {
+        int a = edges[e].first;
+        int b = edges[e].second;
+        double curLen = (curMesh.vertices[a] - curMesh.vertices[b]).norm();
+        double strain = std::abs(curLen - restEdgeLen[e]) / restEdgeLen[e];
+        if (strain > tolerance) {
+            active[a] = 1;
+            active[b] = 1;
+        }
+    }
+    int cnt = 0;
+    for (unsigned char v : active) {
+        if (v) cnt++;
+    }
+    return cnt;
+}
+
 //nesterov accelerated preconditioned steps with directional restart when gradient opposes velocity
 //https://en.wikipedia.org/wiki/Stochastic_gradient_descent#Momentum
-void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> &contacts, double targetVol, int steps, LiveState *state) {
+void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> &contacts, double targetVol, int steps, LiveState *state, const LiveStress *stress) {
     if (m.vertices.empty() || m.faces.empty() || lm.invDiag.size() != static_cast<Eigen::Index>(m.vertices.size())) return;
     const int nv = static_cast<int>(m.vertices.size());
 
@@ -126,7 +167,8 @@ void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> 
 
         Eigen::MatrixXd nextX = Y;
         for (int i = 0; i < nv; ++i) {
-            if (!fixed[i]) nextX.row(i) -= (0.75 * lm.invDiag[i]) * grad.row(i);
+            bool act = !stress || stress->active.size() != static_cast<size_t>(nv) || stress->active[i];
+            if (!fixed[i] && act) nextX.row(i) -= (0.75 * lm.invDiag[i]) * grad.row(i);
         }
 
         //apply contacts

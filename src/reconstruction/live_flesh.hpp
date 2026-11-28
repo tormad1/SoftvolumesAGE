@@ -35,7 +35,17 @@ struct LiveState {
     }
 };
 
+struct LiveStress {
+    std::vector<double> restEdgeLen;
+    std::vector<std::pair<int, int>> edges;
+    std::vector<unsigned char> active;
+    double tolerance = 0.05;
+
+    void bind(const Mesh &restMesh);
+    int evaluate(const Mesh &curMesh);
+};
+
 //preconditioned live relaxation with nesterov momentum and directional restart
-void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> &contacts, double targetVol, int steps, LiveState *state = nullptr);
+void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> &contacts, double targetVol, int steps, LiveState *state = nullptr, const LiveStress *stress = nullptr);
 
 }
