@@ -264,8 +264,9 @@ int unfold(Mesh &m, const std::vector<Vec3> &refNormals, std::vector<int> &repai
 bool finishSurface(Mesh &m, const std::vector<Vec3> &refNormals, LiveState *state) {
     std::vector<int> repaired;
     int fixes = unfold(m, refNormals, repaired);
-    if (fixes > 0 && state) {
-        state->reset(static_cast<int>(m.vertices.size()));
+    //only clear momentum on repaired vertices instead of stalling the whole mesh
+    if (fixes > 0 && state && state->vel.rows() == static_cast<Eigen::Index>(m.vertices.size())) {
+        for (int vi : repaired) state->vel.row(vi).setZero();
     }
     if (repaired.empty()) return true;
     return !incidentIntersects(m, repaired);
