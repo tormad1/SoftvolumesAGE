@@ -209,6 +209,11 @@ void PoseSolver::reset() {
 
 void PoseSolver::setLiveStressTolerance(double tol) {
     impl->liveStressTol = std::max(0.0, tol);
+    //sync already bound LiveStress caches so tolerance changes take effect on the very next frame
+    for (auto &ls : impl->liveStresses) {
+        ls.tolerance = impl->liveStressTol;
+        ls.active.clear();
+    }
 }
 
 PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quality) {
