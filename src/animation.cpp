@@ -113,6 +113,29 @@ struct PointMotion {
     }
 };
 
+//subtree range partitioning for parallel forward/back substitution and batch region solves
+struct BranchPlan {
+    struct Slice {
+        int begin = 0;
+        int end = 0;
+    };
+    std::vector<Slice> slices;
+
+    void build(int total, int lanes) {
+        slices.clear();
+        if (total <= 0) return;
+        int k = std::max(1, std::min(lanes, total));
+        int base = total / k;
+        int rem = total % k;
+        int cur = 0;
+        for (int i = 0; i < k; ++i) {
+            int len = base + (i < rem ? 1 : 0);
+            slices.push_back({cur, cur + len});
+            cur += len;
+        }
+    }
+};
+
 //per bone cached bvh table skipping refits on static bones between frames
 struct BoundContacts {
     std::vector<detail::SurfaceIndex> boneBvhs;
