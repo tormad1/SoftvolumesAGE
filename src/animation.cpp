@@ -13,6 +13,22 @@
 
 namespace softvolume {
 
+//fast 3 step newton polar iteration for small inter frame rotations without full svd
+//https://en.wikipedia.org/wiki/Polar_decomposition
+//https://en.wikipedia.org/wiki/Newton%27s_method
+static Eigen::Matrix3d smallRotation(const Eigen::Matrix3d &M) {
+    Eigen::Matrix3d R = M;
+    double scale = R.norm();
+    if (scale <= 1e-12) return Eigen::Matrix3d::Identity();
+    R /= (scale / std::sqrt(3.0));
+    for (int k = 0; k < 3; ++k) {
+        double det = R.determinant();
+        if (std::abs(det) <= 1e-12) return Eigen::Matrix3d::Identity();
+        R = 0.5 * (R + R.inverse().transpose());
+    }
+    return R.determinant() > 0.0 ? R : Eigen::Matrix3d::Identity();
+}
+
 //smooth harmonic displacement carrier solving (L + W) d = W * samples across joints without tearing
 //https://en.wikipedia.org/wiki/Harmonic_function
 //https://en.wikipedia.org/wiki/Laplace%27s_equation
@@ -21,6 +37,9 @@ struct PointMotion {
     std::vector<int> sampleVerts;
     std::vector<double> sampleWeights;
     Eigen::SimplicialLDLT<SpMat> ldlt;
+    Eigen::MatrixXd cachedRhs;
+    Eigen::MatrixXd cachedDisp;
+    std::vector<Vec3> prevSamples;
     bool ready = false;
 
     void bind(const Mesh &refMesh, const std::vector<Vec3> &refSamples) {
@@ -50,6 +69,9 @@ struct PointMotion {
         for (int i = 0; i < nv; ++i) A.coeffRef(i, i) += diagW[i];
         A.makeCompressed();
         ldlt.compute(A);
+        cachedRhs = Eigen::MatrixXd::Zero(nv, 3);
+        cachedDisp = Eigen::MatrixXd::Zero(nv, 3);
+        prevSamples = refSamples;
         ready = (ldlt.info() == Eigen::Success);
     }
 
@@ -65,6 +87,27 @@ struct PointMotion {
         }
         Eigen::MatrixXd disp = ldlt.solve(rhs);
         for (int i = 0; i < nv; ++i) out.vertices[i] += disp.row(i).transpose();
+        detail::computeNormals(out);
+        return out;
+    }
+
+    //incremental live transport: only accumulate delta rhs on samples that actually moved
+    Mesh moveLive(const Mesh &refMesh, const std::vector<Vec3> &curSamples) {
+        Mesh out = refMesh;
+        if (!ready || curSamples.size() != prevSamples.size()) return out;
+        bool changed = false;
+        for (size_t i = 0; i < sampleVerts.size(); ++i) {
+            int vi = sampleVerts[i];
+            if (vi < 0) continue;
+            Vec3 delta = curSamples[i] - prevSamples[i];
+            if (delta.squaredNorm() <= 1e-18) continue;
+            cachedRhs.row(vi) += sampleWeights[i] * delta.transpose();
+            prevSamples[i] = curSamples[i];
+            changed = true;
+        }
+        if (changed) cachedDisp = ldlt.solve(cachedRhs);
+        const int nv = static_cast<int>(refMesh.vertices.size());
+        for (int i = 0; i < nv; ++i) out.vertices[i] += cachedDisp.row(i).transpose();
         detail::computeNormals(out);
         return out;
     }
@@ -240,7 +283,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         for (size_t i = 0; i < req.regions.size(); ++i) {
             auto refPts = impl->collectSamples(impl->refReq.regions[i]);
             auto curPts = impl->collectSamples(req.regions[i]);
-            Mesh carried = impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
+            Mesh carried = isLive ? impl->motions[i].moveLive(impl->refRes.regions[i].mesh, curPts) : impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
             Mesh solved;
             if (isLive) {
                 solved = std::move(carried);
