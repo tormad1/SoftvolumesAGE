@@ -389,4 +389,11 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
     return out;
 }
 
+//solve regions without duplicating exterior mesh copy when caller runs wrapSkin right after
+PoseResult PoseSolver::solveRegion(const ReconstructionRequest &req, PoseQuality quality) {
+    PoseResult out = solve(req, quality);
+    out.reconstruction.exterior = {};
+    return out;
+}
+
 }

@@ -49,6 +49,7 @@ public:
     void reset();
     void setLiveStressTolerance(double tol);
     PoseResult solve(const ReconstructionRequest &req, PoseQuality quality = PoseQuality::Full);
+    PoseResult solveRegion(const ReconstructionRequest &req, PoseQuality quality = PoseQuality::Full);
 
 private:
     struct Impl;
