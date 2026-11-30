@@ -30,3 +30,8 @@ if(MSVC)
   target_compile_definitions(softvolume_core PUBLIC NOMINMAX _CRT_SECURE_NO_WARNINGS)
   target_compile_options(softvolume_core PUBLIC /bigobj /utf-8 /Zc:__cplusplus)
 endif()
+
+add_library(softvolume SHARED plugin/plugin.cpp)
+target_link_libraries(softvolume PRIVATE softvolume_core)
+target_compile_definitions(softvolume PRIVATE SOFTVOLUME_BUILDING_PLUGIN)
+set_target_properties(softvolume PROPERTIES PREFIX "" OUTPUT_NAME "softvolume")
