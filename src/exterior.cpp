@@ -2,6 +2,7 @@
 #include <softvolume/exterior.hpp>
 #include "internal.hpp"
 #include "grid_budget.hpp"
+#include "lanes.hpp"
 #include "rigid_motion.hpp"
 #include "reconstruction/solid_support.hpp"
 
@@ -569,9 +570,17 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
         activeMeshes.push_back(obstacles[idx]);
     }
 
-    for (size_t i = 0; i < skin.vertices.size(); ++i) {
-        double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, clearance);
-        gSkinWs.lift[i] = std::max(gSkinWs.lift[i], need);
+    const int nv = static_cast<int>(skin.vertices.size());
+    if (nv >= 256) {
+        detail::parallelFor(nv, [&](int i) {
+            double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, clearance);
+            gSkinWs.lift[i] = std::max(gSkinWs.lift[i], need);
+        });
+    } else {
+        for (int i = 0; i < nv; ++i) {
+            double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, clearance);
+            gSkinWs.lift[i] = std::max(gSkinWs.lift[i], need);
+        }
     }
     spreadLift(skin, gSkinWs.lift, 3);
 

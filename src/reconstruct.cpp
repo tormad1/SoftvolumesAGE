@@ -1,5 +1,6 @@
 #include "internal.hpp"
 #include "grid_budget.hpp"
+#include "lanes.hpp"
 #include "reconstruction/solid_support.hpp"
 #include <softvolume/couplings.hpp>
 #include <softvolume/solve_frame.hpp>
@@ -356,12 +357,17 @@ ReconstructionResult reconstruct(const ReconstructionRequest &request) {
     res.diagnostics.insert(res.diagnostics.end(), layout.diagnostics.begin(), layout.diagnostics.end());
     if (!res.ok()) return res;
 
-    for (const auto &grp : layout.groups) {
+    const int nGrp = static_cast<int>(layout.groups.size());
+    res.regions.resize(nGrp);
+    std::vector<std::vector<Diagnostic>> grpDiags(nGrp);
+    detail::parallelFor(nGrp, [&](int gi) {
+        const auto &grp = layout.groups[gi];
         if (grp.maxAliasGap > 1e-3) {
-            res.diagnostics.push_back({"coupling_alias_gap", "coupled control points did not coincide, averaged their positions", grp.assembled.id, 0, false});
+            grpDiags[gi].push_back({"coupling_alias_gap", "coupled control points did not coincide, averaged their positions", grp.assembled.id, 0, false});
         }
-        res.regions.push_back(fitRegion(grp.assembled, request.settings, res.diagnostics));
-    }
+        res.regions[gi] = fitRegion(grp.assembled, request.settings, grpDiags[gi]);
+    });
+    for (const auto &gd : grpDiags) res.diagnostics.insert(res.diagnostics.end(), gd.begin(), gd.end());
     buildExterior(request, res);
     return res;
 }

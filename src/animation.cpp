@@ -1,5 +1,6 @@
 #include <softvolume/animation.hpp>
 #include "internal.hpp"
+#include "lanes.hpp"
 #include "rigid_motion.hpp"
 #include "reconstruction/surface_metric.hpp"
 #include "reconstruction/volume_constraints.hpp"
@@ -36,7 +37,7 @@ struct PointMotion {
     using SpMat = Eigen::SparseMatrix<double>;
     std::vector<int> sampleVerts;
     std::vector<double> sampleWeights;
-    Eigen::SimplicialLDLT<SpMat> ldlt;
+    std::unique_ptr<Eigen::SimplicialLDLT<SpMat>> ldlt;
     Eigen::MatrixXd cachedRhs;
     Eigen::MatrixXd cachedDisp;
     std::vector<Vec3> prevSamples;
@@ -68,16 +69,17 @@ struct PointMotion {
         SpMat A = sm.L;
         for (int i = 0; i < nv; ++i) A.coeffRef(i, i) += diagW[i];
         A.makeCompressed();
-        ldlt.compute(A);
+        ldlt = std::make_unique<Eigen::SimplicialLDLT<SpMat>>();
+        ldlt->compute(A);
         cachedRhs = Eigen::MatrixXd::Zero(nv, 3);
         cachedDisp = Eigen::MatrixXd::Zero(nv, 3);
         prevSamples = refSamples;
-        ready = (ldlt.info() == Eigen::Success);
+        ready = (ldlt->info() == Eigen::Success);
     }
 
     Mesh carry(const Mesh &refMesh, const std::vector<Vec3> &refSamples, const std::vector<Vec3> &curSamples) const {
         Mesh out = refMesh;
-        if (!ready || refSamples.size() != curSamples.size()) return out;
+        if (!ready || !ldlt || refSamples.size() != curSamples.size()) return out;
         const int nv = static_cast<int>(refMesh.vertices.size());
         Eigen::MatrixXd rhs = Eigen::MatrixXd::Zero(nv, 3);
         for (size_t i = 0; i < sampleVerts.size(); ++i) {
@@ -85,7 +87,7 @@ struct PointMotion {
             if (vi < 0) continue;
             rhs.row(vi) += sampleWeights[i] * (curSamples[i] - refSamples[i]).transpose();
         }
-        Eigen::MatrixXd disp = ldlt.solve(rhs);
+        Eigen::MatrixXd disp = ldlt->solve(rhs);
         for (int i = 0; i < nv; ++i) out.vertices[i] += disp.row(i).transpose();
         detail::computeNormals(out);
         return out;
@@ -94,7 +96,7 @@ struct PointMotion {
     //incremental live transport: only accumulate delta rhs on samples that actually moved
     Mesh moveLive(const Mesh &refMesh, const std::vector<Vec3> &curSamples) {
         Mesh out = refMesh;
-        if (!ready || curSamples.size() != prevSamples.size()) return out;
+        if (!ready || !ldlt || curSamples.size() != prevSamples.size()) return out;
         bool changed = false;
         for (size_t i = 0; i < sampleVerts.size(); ++i) {
             int vi = sampleVerts[i];
@@ -105,7 +107,7 @@ struct PointMotion {
             prevSamples[i] = curSamples[i];
             changed = true;
         }
-        if (changed) cachedDisp = ldlt.solve(cachedRhs);
+        if (changed) cachedDisp = ldlt->solve(cachedRhs);
         const int nv = static_cast<int>(refMesh.vertices.size());
         for (int i = 0; i < nv; ++i) out.vertices[i] += cachedDisp.row(i).transpose();
         detail::computeNormals(out);
@@ -303,48 +305,56 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         const int budget = isPreview ? 1 : (isAdaptive ? std::min(req.settings.maxIterations, 4) : req.settings.maxIterations);
         bool needFallback = false;
 
-        for (size_t i = 0; i < req.regions.size(); ++i) {
-            auto refPts = impl->collectSamples(impl->refReq.regions[i]);
-            auto curPts = impl->collectSamples(req.regions[i]);
-            Mesh carried = isLive ? impl->motions[i].moveLive(impl->refRes.regions[i].mesh, curPts) : impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
-            Mesh solved;
-            if (isLive) {
-                solved = std::move(carried);
-                detail::clipSurfaceToBones(solved, req.regions[i], req.settings.cellSize * 0.1);
-                std::vector<detail::ShellContact> contacts;
-                for (const auto &pt : req.regions[i].points) {
-                    int best = -1;
-                    double bestD2 = std::numeric_limits<double>::infinity();
-                    for (int vi = 0; vi < static_cast<int>(solved.vertices.size()); ++vi) {
-                        double d2 = (solved.vertices[vi] - pt.position).squaredNorm();
-                        if (d2 < bestD2) { bestD2 = d2; best = vi; }
+        const int nReg = static_cast<int>(req.regions.size());
+        out.reconstruction.regions.resize(nReg);
+        std::vector<unsigned char> folded(nReg, 0);
+        BranchPlan plan;
+        plan.build(nReg, detail::LanePool::instance().laneCount());
+
+        detail::parallelFor(static_cast<int>(plan.slices.size()), [&](int si) {
+            for (int i = plan.slices[si].begin; i < plan.slices[si].end; ++i) {
+                auto refPts = impl->collectSamples(impl->refReq.regions[i]);
+                auto curPts = impl->collectSamples(req.regions[i]);
+                Mesh carried = isLive ? impl->motions[i].moveLive(impl->refRes.regions[i].mesh, curPts) : impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
+                Mesh solved;
+                if (isLive) {
+                    solved = std::move(carried);
+                    detail::clipSurfaceToBones(solved, req.regions[i], req.settings.cellSize * 0.1);
+                    std::vector<detail::ShellContact> contacts;
+                    for (const auto &pt : req.regions[i].points) {
+                        int best = -1;
+                        double bestD2 = std::numeric_limits<double>::infinity();
+                        for (int vi = 0; vi < static_cast<int>(solved.vertices.size()); ++vi) {
+                            double d2 = (solved.vertices[vi] - pt.position).squaredNorm();
+                            if (d2 < bestD2) { bestD2 = d2; best = vi; }
+                        }
+                        if (best >= 0) {
+                            Vec3 n = (best < static_cast<int>(solved.normals.size()) && solved.normals[best].norm() > 1e-9) ? solved.normals[best] : Vec3(0.0, 1.0, 0.0);
+                            contacts.push_back({best, pt.position, n, pt.tightness >= 1.0 - 1e-6});
+                        }
                     }
-                    if (best >= 0) {
-                        Vec3 n = (best < static_cast<int>(solved.normals.size()) && solved.normals[best].norm() > 1e-9) ? solved.normals[best] : Vec3(0.0, 1.0, 0.0);
-                        contacts.push_back({best, pt.position, n, pt.tightness >= 1.0 - 1e-6});
+                    impl->liveStresses[i].evaluate(solved);
+                    detail::advanceLive(solved, impl->liveMetrics[i], contacts, req.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
+                    detail::finishSurface(solved, impl->refRes.regions[i].mesh.normals, &impl->liveStates[i]);
+                } else {
+                    if (isAdaptive) detail::clipSurfaceToBones(carried, req.regions[i], req.settings.cellSize * 0.15);
+                    solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, budget, {}, false, 0.0, req.settings.volume, req.settings.stressReference);
+                    if (isAdaptive) {
+                        std::vector<detail::ShellContact> localContacts;
+                        detail::projectLocalContacts(solved, localContacts, req.regions[i].targetVolume, 4);
                     }
                 }
-                impl->liveStresses[i].evaluate(solved);
-                detail::advanceLive(solved, impl->liveMetrics[i], contacts, req.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
-                detail::finishSurface(solved, impl->refRes.regions[i].mesh.normals, &impl->liveStates[i]);
-            } else {
-                if (isAdaptive) detail::clipSurfaceToBones(carried, req.regions[i], req.settings.cellSize * 0.15);
-                solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, budget, {}, false, 0.0, req.settings.volume, req.settings.stressReference);
-                if (isAdaptive) {
-                    std::vector<detail::ShellContact> localContacts;
-                    detail::projectLocalContacts(solved, localContacts, req.regions[i].targetVolume, 4);
-                }
+                if (!isPreview && !isLive && !detail::checkMesh(solved).ok) folded[i] = 1;
+                RegionResult rr;
+                rr.id = req.regions[i].id;
+                rr.volume = enclosedVolume(solved);
+                rr.residuals.meshValid = !folded[i];
+                rr.mesh = std::move(solved);
+                out.reconstruction.regions[i] = std::move(rr);
             }
-            if (!isPreview && !isLive && !detail::checkMesh(solved).ok) {
-                needFallback = true;
-                break;
-            }
-            RegionResult rr;
-            rr.id = req.regions[i].id;
-            rr.volume = enclosedVolume(solved);
-            rr.residuals.meshValid = true;
-            rr.mesh = std::move(solved);
-            out.reconstruction.regions.push_back(std::move(rr));
+        });
+        for (unsigned char f : folded) {
+            if (f) needFallback = true;
         }
 
         if (needFallback) {
