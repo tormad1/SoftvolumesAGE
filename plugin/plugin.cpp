@@ -5,6 +5,8 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -50,12 +52,21 @@ struct SoftVolumeSolver {
 
 namespace {
 
+//guard null pointers cleanly: (nullptr, 0) is valid empty span, (nullptr, >0) throws invalid_argument
+template<class T> std::span<const T> items(const T *ptr, uint32_t count, const char *name) {
+    if (count == 0) return {};
+    if (!ptr) throw std::invalid_argument(std::string("null pointer for non empty ") + name);
+    return {ptr, count};
+}
+
 softvolume::Mesh readMesh(const SoftVolumeMesh &in) {
+    auto vs = items(in.vertices, in.vertex_count, "mesh.vertices");
+    auto fs = items(in.faces, in.face_count, "mesh.faces");
     softvolume::Mesh m;
-    m.vertices.reserve(in.vertex_count);
-    m.faces.reserve(in.face_count);
-    for (uint32_t i = 0; i < in.vertex_count; ++i) m.vertices.emplace_back(in.vertices[i].x, in.vertices[i].y, in.vertices[i].z);
-    for (uint32_t i = 0; i < in.face_count; ++i) m.faces.emplace_back(in.faces[i].a, in.faces[i].b, in.faces[i].c);
+    m.vertices.reserve(vs.size());
+    m.faces.reserve(fs.size());
+    for (const auto &v : vs) m.vertices.emplace_back(v.x, v.y, v.z);
+    for (const auto &f : fs) m.faces.emplace_back(f.a, f.b, f.c);
     return m;
 }
 
@@ -84,9 +95,8 @@ SoftVolumeSettings SOFTVOLUME_CALL apiDefaults(void) {
 
 SoftVolumeSolver *SOFTVOLUME_CALL apiCreate(const int32_t *independent_ids, uint32_t count) {
     try {
-        std::vector<softvolume::Id> ids;
-        ids.reserve(count);
-        for (uint32_t i = 0; i < count; ++i) ids.push_back(independent_ids[i]);
+        auto idSpan = items(independent_ids, count, "independent_ids");
+        std::vector<softvolume::Id> ids(idSpan.begin(), idSpan.end());
         auto *s = new SoftVolumeSolver();
         s->solver = std::make_unique<softvolume::PoseSolver>(std::move(ids));
         return s;
@@ -129,30 +139,29 @@ int32_t SOFTVOLUME_CALL apiSolve(SoftVolumeSolver *solver, const SoftVolumePose 
         solver->solver->setLiveStressTolerance(cfg.live_stress_tolerance);
 
         double totalTarget = 0.0;
-        for (uint32_t ri = 0; ri < pose->region_count; ++ri) {
-            const auto &inR = pose->regions[ri];
+        for (const auto &inR : items(pose->regions, pose->region_count, "pose.regions")) {
             softvolume::Region reg;
             reg.id = inR.id;
             reg.modular = (inR.modular != 0);
             reg.targetVolume = inR.volume;
             totalTarget += inR.volume;
-            for (uint32_t bi = 0; bi < inR.bone_count; ++bi) {
+            for (const auto &inB : items(inR.bones, inR.bone_count, "region.bones")) {
                 softvolume::Bone bn;
-                bn.id = inR.bones[bi].id;
-                bn.mesh = readMesh(inR.bones[bi].mesh);
+                bn.id = inB.id;
+                bn.mesh = readMesh(inB.mesh);
                 reg.bones.push_back(std::move(bn));
             }
-            for (uint32_t pi = 0; pi < inR.point_count; ++pi) {
+            for (const auto &inP : items(inR.points, inR.point_count, "region.points")) {
                 softvolume::ControlPoint pt;
-                pt.id = inR.points[pi].id;
-                pt.position = softvolume::Vec3(inR.points[pi].position.x, inR.points[pi].position.y, inR.points[pi].position.z);
-                pt.tightness = inR.points[pi].tightness;
+                pt.id = inP.id;
+                pt.position = softvolume::Vec3(inP.position.x, inP.position.y, inP.position.z);
+                pt.tightness = inP.tightness;
                 reg.points.push_back(pt);
             }
             req.regions.push_back(std::move(reg));
         }
-        for (uint32_t ci = 0; ci < pose->coupling_count; ++ci) {
-            req.couplings.push_back({pose->couplings[ci].first, pose->couplings[ci].second});
+        for (const auto &inC : items(pose->couplings, pose->coupling_count, "pose.couplings")) {
+            req.couplings.push_back({inC.first, inC.second});
         }
 
         softvolume::PoseQuality fq = softvolume::PoseQuality::Full;
@@ -198,10 +207,11 @@ int32_t SOFTVOLUME_CALL apiSolve(SoftVolumeSolver *solver, const SoftVolumePose 
             for (const auto &reg : req.regions) {
                 for (const auto &bn : reg.bones) sr.bones.push_back(bn);
             }
-            for (uint32_t ei = 0; ei < pose->extra_count; ++ei) {
+            uint32_t ei = 0;
+            for (const auto &inEx : items(pose->extra_solids, pose->extra_count, "pose.extra_solids")) {
                 softvolume::ExtraSolid ex;
-                ex.id = static_cast<softvolume::Id>(ei + 1);
-                ex.mesh = readMesh(pose->extra_solids[ei]);
+                ex.id = static_cast<softvolume::Id>(++ei);
+                ex.mesh = readMesh(inEx);
                 sr.extraSolids.push_back(std::move(ex));
             }
             sr.quality = (skin_quality == SOFTVOLUME_VISUAL) ? softvolume::SkinQuality::Visual : softvolume::SkinQuality::Checked;
@@ -217,6 +227,10 @@ int32_t SOFTVOLUME_CALL apiSolve(SoftVolumeSolver *solver, const SoftVolumePose 
             if (skin_quality == SOFTVOLUME_VISUAL) output->display_only = 1u;
         }
         return SOFTVOLUME_OK;
+    } catch (const std::invalid_argument &e) {
+        std::memset(output, 0, sizeof(SoftVolumeFrame));
+        solver->lastError = e.what();
+        return SOFTVOLUME_INVALID;
     } catch (const std::exception &e) {
         std::memset(output, 0, sizeof(SoftVolumeFrame));
         solver->lastError = e.what();
