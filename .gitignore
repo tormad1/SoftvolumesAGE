@@ -9,4 +9,7 @@ out/
 *.lib
 *.dll
 *.exe
+dist/
+*.zip
+SHA256SUMS.txt
 CMakeUserPresets.json
