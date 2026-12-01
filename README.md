@@ -1,0 +1,22 @@
+# SoftVolume
+
+Standalone C++20 geometry library (`softvolume_core`) and Windows C ABI 1 plugin (`softvolume.dll`) reconstructing smooth volume preserving flesh shells and exterior skin wraps from posed bones, control points, and extra solids.
+
+## Layout
+
+- `include/softvolume/` — public C++ headers (`softvolume.hpp`, `animation.hpp`, `couplings.hpp`, `exterior.hpp`, `redistribution.hpp`, `solve_frame.hpp`, `support_volume.hpp`) and C ABI 1 header (`plugin.h`)
+- `src/` — core geometry, BVH, couplings, exterior skin wrap, sequence solver, and `src/reconstruction/` shell and live solvers
+- `plugin/` — C ABI 1 `softvolume.dll` wrapper (`plugin.cpp`)
+- `third_party/eigen/` — bundled Eigen headers for offline builds
+- `docs/` — design specification and figures
+
+## Building out of tree (Windows / MSVC / Ninja)
+
+Open a Visual Studio x64 Native Tools command prompt and build outside the source tree:
+
+```cmd
+cmake -S . -B "%LOCALAPPDATA%\SoftVolume\build-release" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build "%LOCALAPPDATA%\SoftVolume\build-release"
+```
+
+See [PLUGIN.md](PLUGIN.md) for the `softvolume.dll` runtime ABI contract and [docs/softvolume-design.md](docs/softvolume-design.md) for the design specification.
