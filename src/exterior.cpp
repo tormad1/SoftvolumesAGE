@@ -555,18 +555,19 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
     if (skin.vertices.empty() || obstacles.empty()) return skin;
     if (skin.normals.size() != skin.vertices.size()) detail::computeNormals(skin);
 
-    gSkinWs.broad.filter(skin, obstacles, clearance);
-    if (gSkinWs.broad.activeObs.empty()) return skin;
+    auto &ws = gSkinWs;
+    ws.broad.filter(skin, obstacles, clearance);
+    if (ws.broad.activeObs.empty()) return skin;
 
-    gSkinWs.prepareObstacles(obstacles);
-    gSkinWs.seedFromHistory(skin);
+    ws.prepareObstacles(obstacles);
+    ws.seedFromHistory(skin);
 
     std::vector<detail::SurfaceIndex> activeBvhs;
     std::vector<Mesh> activeMeshes;
-    activeBvhs.reserve(gSkinWs.broad.activeObs.size());
-    activeMeshes.reserve(gSkinWs.broad.activeObs.size());
-    for (int idx : gSkinWs.broad.activeObs) {
-        activeBvhs.push_back(gSkinWs.obsBvhs[idx]);
+    activeBvhs.reserve(ws.broad.activeObs.size());
+    activeMeshes.reserve(ws.broad.activeObs.size());
+    for (int idx : ws.broad.activeObs) {
+        activeBvhs.push_back(ws.obsBvhs[idx]);
         activeMeshes.push_back(obstacles[idx]);
     }
 
@@ -574,20 +575,20 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
     if (nv >= 256) {
         detail::parallelFor(nv, [&](int i) {
             double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, clearance);
-            gSkinWs.lift[i] = std::max(gSkinWs.lift[i], need);
+            ws.lift[i] = std::max(ws.lift[i], need);
         });
     } else {
         for (int i = 0; i < nv; ++i) {
             double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, clearance);
-            gSkinWs.lift[i] = std::max(gSkinWs.lift[i], need);
+            ws.lift[i] = std::max(ws.lift[i], need);
         }
     }
-    spreadLift(skin, gSkinWs.lift, 3);
+    spreadLift(skin, ws.lift, 3);
 
-    for (size_t i = 0; i < skin.vertices.size(); ++i) skin.vertices[i] += gSkinWs.lift[i] * skin.normals[i];
+    for (size_t i = 0; i < skin.vertices.size(); ++i) skin.vertices[i] += ws.lift[i] * skin.normals[i];
     detail::computeNormals(skin);
     liftContact(skin, activeMeshes, clearance);
-    gSkinWs.remember(baseFlesh);
+    ws.remember(baseFlesh);
     return skin;
 }
 

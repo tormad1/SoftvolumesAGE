@@ -12,11 +12,17 @@ Standalone C++20 geometry library (`softvolume_core`) and Windows C ABI 1 plugin
 
 ## Building out of tree (Windows / MSVC / Ninja)
 
-Open a Visual Studio x64 Native Tools command prompt and build outside the source tree:
+Open a Visual Studio x64 Native Tools command prompt (or launch Visual Studio via `Open-SoftVolume.cmd`) and build with the bundled Ninja preset:
 
 ```cmd
-cmake -S . -B "%LOCALAPPDATA%\SoftVolume\build-release" -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build "%LOCALAPPDATA%\SoftVolume\build-release"
+cmake --preset x64-release
+cmake --build --preset x64-release
+```
+
+To stage an offline zip archive and SHA-256 checksums under `%LOCALAPPDATA%\SoftVolume\dist`:
+
+```powershell
+.\pack.ps1
 ```
 
 See [PLUGIN.md](PLUGIN.md) for the `softvolume.dll` runtime ABI contract and [docs/softvolume-design.md](docs/softvolume-design.md) for the design specification.
