@@ -1,4 +1,5 @@
 #include <softvolume/animation.hpp>
+#include <softvolume/couplings.hpp>
 #include "internal.hpp"
 #include "lanes.hpp"
 #include "rigid_motion.hpp"
@@ -286,15 +287,23 @@ void PoseSolver::setLiveStressTolerance(double tol) {
 
 PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quality) {
     PoseResult out;
-    if (impl->compatible(req) && impl->refRes.regions.size() == req.regions.size()) {
-        out.reconstruction.diagnostics = detail::validateBoundPose(req, impl->lastReq);
-        if (!out.reconstruction.ok()) return out;
-        impl->boundContacts.resize(req.regions.size());
-        for (size_t i = 0; i < req.regions.size(); ++i) impl->boundContacts[i].sync(req.regions[i]);
 
-        if (impl->carryFit(req, out.reconstruction)) {
+    //assemble coupled regions first so bound pose checks and motions operate on the solved group layout
+    CouplingLayout layout = resolveCouplings(req);
+    ReconstructionRequest grouped = req;
+    grouped.regions.clear();
+    grouped.couplings.clear();
+    for (const auto &grp : layout.groups) grouped.regions.push_back(grp.assembled);
+
+    if (impl->compatible(grouped) && impl->refRes.regions.size() == grouped.regions.size()) {
+        out.reconstruction.diagnostics = detail::validateBoundPose(grouped, impl->lastReq);
+        if (!out.reconstruction.ok()) return out;
+        impl->boundContacts.resize(grouped.regions.size());
+        for (size_t i = 0; i < grouped.regions.size(); ++i) impl->boundContacts[i].sync(grouped.regions[i]);
+
+        if (impl->carryFit(grouped, out.reconstruction)) {
             out.pass = PosePass::Rigid;
-            impl->lastReq = req;
+            impl->lastReq = grouped;
             impl->lastRes = out.reconstruction;
             return out;
         }
@@ -302,10 +311,10 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         const bool isPreview = (quality == PoseQuality::Preview);
         const bool isAdaptive = (quality == PoseQuality::Adaptive);
         const bool isLive = (quality == PoseQuality::Live);
-        const int budget = isPreview ? 1 : (isAdaptive ? std::min(req.settings.maxIterations, 4) : req.settings.maxIterations);
+        const int budget = isPreview ? 1 : (isAdaptive ? std::min(grouped.settings.maxIterations, 4) : grouped.settings.maxIterations);
         bool needFallback = false;
 
-        const int nReg = static_cast<int>(req.regions.size());
+        const int nReg = static_cast<int>(grouped.regions.size());
         out.reconstruction.regions.resize(nReg);
         std::vector<unsigned char> folded(nReg, 0);
         BranchPlan plan;
@@ -314,14 +323,14 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         detail::parallelFor(static_cast<int>(plan.slices.size()), [&](int si) {
             for (int i = plan.slices[si].begin; i < plan.slices[si].end; ++i) {
                 auto refPts = impl->collectSamples(impl->refReq.regions[i]);
-                auto curPts = impl->collectSamples(req.regions[i]);
+                auto curPts = impl->collectSamples(grouped.regions[i]);
                 Mesh carried = isLive ? impl->motions[i].moveLive(impl->refRes.regions[i].mesh, curPts) : impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
                 Mesh solved;
                 if (isLive) {
                     solved = std::move(carried);
-                    detail::clipSurfaceToBones(solved, req.regions[i], req.settings.cellSize * 0.1);
+                    detail::clipSurfaceToBones(solved, grouped.regions[i], grouped.settings.cellSize * 0.1);
                     std::vector<detail::ShellContact> contacts;
-                    for (const auto &pt : req.regions[i].points) {
+                    for (const auto &pt : grouped.regions[i].points) {
                         int best = -1;
                         double bestD2 = std::numeric_limits<double>::infinity();
                         for (int vi = 0; vi < static_cast<int>(solved.vertices.size()); ++vi) {
@@ -334,19 +343,19 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                         }
                     }
                     impl->liveStresses[i].evaluate(solved);
-                    detail::advanceLive(solved, impl->liveMetrics[i], contacts, req.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
+                    detail::advanceLive(solved, impl->liveMetrics[i], contacts, grouped.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
                     detail::finishSurface(solved, impl->refRes.regions[i].mesh.normals, &impl->liveStates[i]);
                 } else {
-                    if (isAdaptive) detail::clipSurfaceToBones(carried, req.regions[i], req.settings.cellSize * 0.15);
-                    solved = detail::solveVolumeShell(req.regions[i], carried, req.regions[i].targetVolume, budget, {}, false, 0.0, req.settings.volume, req.settings.stressReference);
+                    if (isAdaptive) detail::clipSurfaceToBones(carried, grouped.regions[i], grouped.settings.cellSize * 0.15);
+                    solved = detail::solveVolumeShell(grouped.regions[i], carried, grouped.regions[i].targetVolume, budget, {}, false, 0.0, grouped.settings.volume, grouped.settings.stressReference);
                     if (isAdaptive) {
                         std::vector<detail::ShellContact> localContacts;
-                        detail::projectLocalContacts(solved, localContacts, req.regions[i].targetVolume, 4);
+                        detail::projectLocalContacts(solved, localContacts, grouped.regions[i].targetVolume, 4);
                     }
                 }
                 if (!isPreview && !isLive && !detail::checkMesh(solved).ok) folded[i] = 1;
                 RegionResult rr;
-                rr.id = req.regions[i].id;
+                rr.id = grouped.regions[i].id;
                 rr.volume = enclosedVolume(solved);
                 rr.residuals.meshValid = !folded[i];
                 rr.mesh = std::move(solved);
@@ -368,7 +377,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         }
 
         if (out.reconstruction.ok()) {
-            impl->lastReq = req;
+            impl->lastReq = grouped;
             impl->lastRes = out.reconstruction;
             impl->lastSettled = !out.displayOnly;
         }
@@ -378,9 +387,9 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
     out.reconstruction = reconstruct(req);
     out.pass = PosePass::Initial;
     if (out.reconstruction.ok()) {
-        impl->refReq = req;
+        impl->refReq = grouped;
         impl->refRes = out.reconstruction;
-        impl->lastReq = req;
+        impl->lastReq = grouped;
         impl->lastRes = out.reconstruction;
         impl->lastSettled = true;
         impl->bindMotions();

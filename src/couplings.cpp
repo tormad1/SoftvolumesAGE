@@ -147,6 +147,16 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
             merged.position = avg;
             merged.tightness = maxT;
             asmReg.points.push_back(merged);
+
+            //record seam links from merged coupled point to each coupled member's bone anchor
+            if (members.size() >= 2) {
+                for (int idx : members) {
+                    int ownerReg = ptMap[allPts[idx].id].regIdx;
+                    detail::GuideSurface rGs(req.regions[ownerReg]);
+                    Vec3 anch = rGs.closest(allPts[idx].position);
+                    grp.seams.emplace_back(anch, avg);
+                }
+            }
         }
         std::sort(asmReg.points.begin(), asmReg.points.end(), [](const ControlPoint &a, const ControlPoint &b) { return a.id < b.id; });
 

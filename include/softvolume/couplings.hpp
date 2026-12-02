@@ -8,6 +8,7 @@ namespace softvolume {
 struct CoupledGroup {
     std::vector<int> regionIndices;
     Region assembled;
+    std::vector<std::pair<Vec3, Vec3>> seams;
     double maxAliasGap = 0.0;
 };
 

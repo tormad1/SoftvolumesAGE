@@ -39,7 +39,7 @@ bool useBareBone(const Region &reg, Mesh &out) {
 }
 
 //build a rough bounding capsule grid around bones and points to seed surface nets
-Mesh seedFromGrid(const Region &reg, double cs) {
+Mesh seedFromGrid(const Region &reg, double cs, const std::vector<detail::SeamSegment> &seams = {}) {
     if (reg.bones.size() == 1 && reg.bones[0].isDot() && reg.points.empty() && !reg.bones[0].mesh.vertices.empty()) {
         double rad = reg.targetVolume > 0.0 ? std::cbrt((3.0 * reg.targetVolume) / (4.0 * 3.141592653589793)) : std::max(cs * 2.0, 0.06);
         return detail::extractDotCentered(reg.bones[0].mesh.vertices.front(), rad, cs);
@@ -70,8 +70,8 @@ Mesh seedFromGrid(const Region &reg, double cs) {
         detail::Grid g;
         if (reg.bones.size() > 1) {
             detail::BranchSamples bs;
-            g = detail::sampleAssembly(reg, {}, cs, phase, &bs);
-            detail::separateBranches(g, bs, {}, cs);
+            g = detail::sampleAssembly(reg, seams, cs, phase, &bs);
+            detail::separateBranches(g, bs, seams, cs);
             detail::seedControlSpans(g, reg, cs);
         } else {
             g.cell = cs;
@@ -151,7 +151,7 @@ ConstraintResiduals measureRegion(const Region &reg, const Mesh &m, std::vector<
 }
 
 //fit one region and refit with extra bone support contacts if bones poke out
-RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector<Diagnostic> &diags) {
+RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector<Diagnostic> &diags, const std::vector<detail::SeamSegment> &seams = {}) {
     RegionResult rr;
     rr.id = reg.id;
     Mesh m;
@@ -164,7 +164,7 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
 
     Mesh seed;
     if (reg.bones.size() == 1 && !reg.bones[0].isDot()) seed = detail::inflateBoneSeed(reg.bones[0], reg.targetVolume, cfg.cellSize);
-    if (seed.faces.empty()) seed = seedFromGrid(reg, cfg.cellSize);
+    if (seed.faces.empty()) seed = seedFromGrid(reg, cfg.cellSize, seams);
 
     std::vector<Vec3> supportPts;
     ConstraintResiduals cr;
@@ -217,7 +217,7 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
     if (!cr.meshValid || cr.maxPinError > 1e-2 || cr.maxOutsidePoint > 1e-2) {
         double fineCs = 0.5 * cfg.cellSize;
         try {
-            Mesh fineSeed = seedFromGrid(reg, fineCs);
+            Mesh fineSeed = seedFromGrid(reg, fineCs, seams);
             if (!fineSeed.faces.empty()) {
                 work.retries++;
                 work.lastRetry = FitRetry::FinerGrid;
@@ -365,7 +365,10 @@ ReconstructionResult reconstruct(const ReconstructionRequest &request) {
         if (grp.maxAliasGap > 1e-3) {
             grpDiags[gi].push_back({"coupling_alias_gap", "coupled control points did not coincide, averaged their positions", grp.assembled.id, 0, false});
         }
-        res.regions[gi] = fitRegion(grp.assembled, request.settings, grpDiags[gi]);
+        std::vector<detail::SeamSegment> seams;
+        seams.reserve(grp.seams.size());
+        for (const auto &sp : grp.seams) seams.push_back({sp.first, sp.second});
+        res.regions[gi] = fitRegion(grp.assembled, request.settings, grpDiags[gi], seams);
     });
     for (const auto &gd : grpDiags) res.diagnostics.insert(res.diagnostics.end(), gd.begin(), gd.end());
     buildExterior(request, res);
