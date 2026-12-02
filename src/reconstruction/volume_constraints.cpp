@@ -150,7 +150,10 @@ double projectFactoredContacts(Mesh &m, const PoseFactors &factors, const std::v
             Eigen::MatrixXd gMat(nv, 3);
             for (int i = 0; i < nv; ++i) gMat.row(i) = gV[i].transpose();
             basis[nAct] = factors.solve(gMat);
-            gap[nAct] = targetVol - signedVolumeRaw(m);
+            double curVol = signedVolumeRaw(m);
+            double rawErr = targetVol - curVol;
+            double capErr = std::max(0.35 * std::max(curVol, targetVol), 1e-6);
+            gap[nAct] = std::clamp(rawErr, -capErr, capErr);
         }
 
         //assemble small dim x dim schur compliance matrix S_ij = <c_i, A^-1 c_j>
@@ -185,10 +188,19 @@ double projectFactoredContacts(Mesh &m, const PoseFactors &factors, const std::v
         }
         if (dropped) continue;
 
+        //compute total vertex shift and clamp extreme single step jumps so linearisation never explodes
+        std::vector<Vec3> delta(nv, Vec3::Zero());
+        double maxStep = 0.0;
         for (int j = 0; j < dim; ++j) {
-            for (int vi = 0; vi < nv; ++vi) m.vertices[vi] += mu[j] * basis[j].row(vi).transpose();
+            for (int vi = 0; vi < nv; ++vi) delta[vi] += mu[j] * basis[j].row(vi).transpose();
         }
-        if (useVol) lastPressure = mu[nAct];
+        for (int vi = 0; vi < nv; ++vi) maxStep = std::max(maxStep, delta[vi].norm());
+        double charLen = std::cbrt(std::max(targetVol, 1e-6));
+        double stepLim = std::max(0.15 * charLen, 0.02);
+        double scale = (maxStep > stepLim) ? (stepLim / maxStep) : 1.0;
+
+        for (int vi = 0; vi < nv; ++vi) m.vertices[vi] += scale * delta[vi];
+        if (useVol) lastPressure = mu[nAct] * scale;
         if (gap.lpNorm<Eigen::Infinity>() < 1e-5) break;
     }
 

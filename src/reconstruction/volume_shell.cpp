@@ -340,12 +340,16 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         gShellCache.valid = true;
     }
     SurfaceEnergy &en = gShellCache.energy;
-    Eigen::VectorXd extra = 1e-3 * en.mass;
+    //normalize lumped mass to O(1) to match dimensionless cotangent laplacian L
+    double meanM = std::max(en.mass.mean(), 1e-12);
+    Eigen::VectorXd normM = en.mass / meanM;
+    double prox = 3.0;
+    Eigen::VectorXd extra = prox * normM;
     for (size_t k = 0; k < reg.points.size(); ++k) {
         int vi = ptVert[k];
         if (vi < 0) continue;
-        double ks = tightnessStiff(effTight[k]);
-        if (ks > 0.0) extra[vi] += ks * std::max(en.mass[vi], 1e-6);
+        double ks = std::min(tightnessStiff(effTight[k]), 80.0);
+        if (ks > 0.0) extra[vi] += ks * std::max(normM[vi], 0.25);
     }
 
     if (!en.factor(extra)) {
@@ -369,12 +373,12 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         for (int i = 0; i < nv; ++i) curX.row(i) = m.vertices[i].transpose();
 
         Eigen::MatrixXd rhs = baseRest;
-        for (int i = 0; i < nv; ++i) rhs.row(i) += (1e-3 * en.mass[i]) * m.vertices[i].transpose();
+        for (int i = 0; i < nv; ++i) rhs.row(i) += (prox * normM[i]) * m.vertices[i].transpose();
         for (size_t k = 0; k < reg.points.size(); ++k) {
             int vi = ptVert[k];
             if (vi < 0) continue;
-            double ks = tightnessStiff(effTight[k]);
-            if (ks > 0.0) rhs.row(vi) += (ks * std::max(en.mass[vi], 1e-6)) * reg.points[k].position.transpose();
+            double ks = std::min(tightnessStiff(effTight[k]), 80.0);
+            if (ks > 0.0) rhs.row(vi) += (ks * std::max(normM[vi], 0.25)) * reg.points[k].position.transpose();
         }
 
         Eigen::MatrixXd sol = en.solve(rhs);
