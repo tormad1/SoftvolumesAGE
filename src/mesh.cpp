@@ -8,7 +8,6 @@
 #include <cstring>
 #include <limits>
 #include <numbers>
-#include <numeric>
 #include <unordered_map>
 
 namespace softvolume {
