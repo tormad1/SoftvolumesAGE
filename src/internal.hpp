@@ -12,17 +12,12 @@ struct MeshCheck {
     std::string why;
 };
 
-//messy debug counters for poking at topology bugs and solver retries (clean up later)
-struct TopologyStudy {
-    int gridPhasesTried = 0;
-    int saddleFixes = 0;
-    int inflationFallbacks = 0;
-    int shellSolves = 0;
-    int shellIters = 0;
-    int stackedPairs = 0;
+//lightweight runtime pose state replacing old TopologyStudy debug scaffolding
+struct PoseContext {
+    bool reuseTopology = false;
+    bool displayOnly = false;
+    double liveStressTol = 0.05;
 };
-
-TopologyStudy &topologyStudy();
 
 struct ClosestHit {
     int face = -1;
