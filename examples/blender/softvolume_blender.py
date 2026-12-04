@@ -90,8 +90,88 @@ def load_api(path):
     if _api is not None:
         return _api
     _dll = ctypes.CDLL(path)
+    #fixed 64 bit pointer truncation: ctypes defaults restype to c_int unless specified
+    _dll.softvolume_get_api.argtypes = [ctypes.c_uint32]
+    _dll.softvolume_get_api.restype = ctypes.POINTER(SoftVolumeApi)
     ptr = _dll.softvolume_get_api(SOFTVOLUME_ABI_VERSION)
     if not ptr:
-        raise RuntimeError("softvolume_get_api returned null")
-    _api = ptr.contents
+        raise RuntimeError("softvolume_get_api returned null for ABI 1")
+    api = ptr.contents
+    if api.abi_version != SOFTVOLUME_ABI_VERSION or api.struct_size != ctypes.sizeof(SoftVolumeApi):
+        raise RuntimeError("softvolume.dll ABI struct size mismatch")
+    _api = api
     return _api
+
+
+def ensure_solver(path):
+    global _solver
+    api = load_api(path)
+    if not _solver:
+        _solver = api.create(None, 0)
+        if not _solver:
+            raise RuntimeError("softvolume create() returned null")
+    return api, _solver
+
+
+def destroy_solver():
+    global _solver
+    if _api is not None and _solver:
+        _api.destroy(_solver)
+    _solver = None
+
+
+#convert an evaluated blender mesh object into ctypes SoftVolumeVec3 and SoftVolumeFace arrays
+def read_blender_mesh(obj, depsgraph):
+    ev = obj.evaluated_get(depsgraph)
+    me = ev.to_mesh()
+    try:
+        me.calc_loop_triangles()
+        nv = len(me.vertices)
+        nf = len(me.loop_triangles)
+        v_arr = (SoftVolumeVec3 * nv)()
+        f_arr = (SoftVolumeFace * nf)()
+        for i, v in enumerate(me.vertices):
+            v_arr[i] = SoftVolumeVec3(v.co.x, v.co.y, v.co.z)
+        for i, tri in enumerate(me.loop_triangles):
+            f_arr[i] = SoftVolumeFace(tri.vertices[0], tri.vertices[1], tri.vertices[2])
+        return v_arr, f_arr, SoftVolumeMesh(v_arr, f_arr, nv, nf)
+    finally:
+        ev.to_mesh_clear()
+
+
+#create or update a blender mesh object from an SoftVolumeSurface output buffer
+def write_blender_mesh(name, surf, collection):
+    import bpy
+    nv = surf.mesh.vertex_count
+    nf = surf.mesh.face_count
+    if nv == 0 or nf == 0:
+        return None
+
+    obj = bpy.data.objects.get(name)
+    if obj is None or obj.type != "MESH":
+        me = bpy.data.meshes.new(name)
+        obj = bpy.data.objects.new(name, me)
+        collection.objects.link(obj)
+    else:
+        me = obj.data
+
+    #fast in place vertex update when live topology did not change
+    if len(me.vertices) == nv and len(me.polygons) == nf:
+        flat = [0.0] * (nv * 3)
+        for i in range(nv):
+            p = surf.mesh.vertices[i]
+            j = i * 3
+            flat[j] = p.x
+            flat[j + 1] = p.y
+            flat[j + 2] = p.z
+        me.vertices.foreach_set("co", flat)
+        me.update()
+        return obj
+
+    verts = [(surf.mesh.vertices[i].x, surf.mesh.vertices[i].y, surf.mesh.vertices[i].z) for i in range(nv)]
+    faces = [(surf.mesh.faces[i].a, surf.mesh.faces[i].b, surf.mesh.faces[i].c) for i in range(nf)]
+    me.clear_geometry()
+    me.from_pydata(verts, [], faces)
+    me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+    me.update()
+    return obj
