@@ -120,18 +120,21 @@ def destroy_solver():
     _solver = None
 
 
-#convert an evaluated blender mesh object into ctypes SoftVolumeVec3 and SoftVolumeFace arrays
+#convert an evaluated blender mesh object in world space into ctypes SoftVolumeVec3 and SoftVolumeFace arrays
 def read_blender_mesh(obj, depsgraph):
     ev = obj.evaluated_get(depsgraph)
     me = ev.to_mesh()
+    mw = ev.matrix_world
     try:
         me.calc_loop_triangles()
         nv = len(me.vertices)
         nf = len(me.loop_triangles)
         v_arr = (SoftVolumeVec3 * nv)()
         f_arr = (SoftVolumeFace * nf)()
+        #fixed missing matrix_world transform so moving bones in blender updates SoftVolume
         for i, v in enumerate(me.vertices):
-            v_arr[i] = SoftVolumeVec3(v.co.x, v.co.y, v.co.z)
+            w = mw @ v.co
+            v_arr[i] = SoftVolumeVec3(w.x, w.y, w.z)
         for i, tri in enumerate(me.loop_triangles):
             f_arr[i] = SoftVolumeFace(tri.vertices[0], tri.vertices[1], tri.vertices[2])
         return v_arr, f_arr, SoftVolumeMesh(v_arr, f_arr, nv, nf)
@@ -175,3 +178,134 @@ def write_blender_mesh(name, surf, collection):
     me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
     me.update()
     return obj
+
+
+#gather tagged scene objects (softvolume_role = bone, point, muscle) and run softvolume.dll
+def solve_scene(context, live_override=False):
+    props = context.scene.softvolume_props
+    api, sol = ensure_solver(props.dll_path)
+    deps = context.evaluated_depsgraph_get()
+
+    bone_objs = [o for o in context.scene.objects if o.type == "MESH" and o.get("softvolume_role") == "bone"]
+    pt_objs = [o for o in context.scene.objects if o.get("softvolume_role") == "point"]
+    mus_objs = [o for o in context.scene.objects if o.type == "MESH" and o.get("softvolume_role") == "muscle"]
+    if not bone_objs:
+        raise RuntimeError("no mesh objects tagged with custom property softvolume_role = bone")
+
+    keep = []
+    bones_arr = (SoftVolumeBone * len(bone_objs))()
+    for i, obj in enumerate(bone_objs):
+        va, fa, am = read_blender_mesh(obj, deps)
+        keep.extend([va, fa])
+        bones_arr[i] = SoftVolumeBone(i + 1, am)
+
+    pts_arr = (SoftVolumePoint * len(pt_objs))() if pt_objs else None
+    for i, obj in enumerate(pt_objs):
+        w = obj.matrix_world.translation
+        tight = float(obj.get("softvolume_tightness", 0.7))
+        pts_arr[i] = SoftVolumePoint(100 + i, 1, SoftVolumeVec3(w.x, w.y, w.z), max(0.0, min(1.0, tight)), 0, SoftVolumeVec3(1.0, 0.0, 0.0))
+
+    ex_arr = (SoftVolumeMesh * len(mus_objs))() if mus_objs else None
+    for i, obj in enumerate(mus_objs):
+        va, fa, am = read_blender_mesh(obj, deps)
+        keep.extend([va, fa])
+        ex_arr[i] = am
+
+    reg = SoftVolumeRegion(1, 0, props.target_volume, props.locality, bones_arr, len(bone_objs), pts_arr, len(pt_objs))
+    pose = SoftVolumePose(ctypes.pointer(reg), 1, None, 0, ex_arr, len(mus_objs))
+
+    cfg = api.defaults()
+    cfg.cell = props.cell_size
+    cfg.skin_cell = props.skin_cell_size
+    cfg.iterations = props.iterations
+    cfg.locality = props.locality
+
+    fq = SOFTVOLUME_LIVE if live_override else int(props.flesh_quality)
+    sq = SOFTVOLUME_VISUAL if (live_override and int(props.skin_quality) != SOFTVOLUME_NO_SKIN) else int(props.skin_quality)
+
+    fr = SoftVolumeFrame()
+    rc = api.solve(sol, ctypes.byref(pose), ctypes.byref(cfg), fq, sq, ctypes.byref(fr))
+    if rc != SOFTVOLUME_OK:
+        msg = api.error(sol)
+        raise RuntimeError(f"softvolume solve failed ({rc}): {msg.decode('utf-8', 'ignore') if msg else 'unknown'}")
+
+    col = context.scene.collection
+    write_blender_mesh("SOFTVOLUME_Flesh", fr.flesh, col)
+    if sq != SOFTVOLUME_NO_SKIN:
+        write_blender_mesh("SOFTVOLUME_Skin", fr.skin, col)
+    props.last_status = f"vol={fr.volume:.4f}/{fr.target_volume:.4f} fv={fr.flesh.mesh.vertex_count} sv={fr.skin.mesh.vertex_count}"
+    return fr
+
+
+try:
+    import bpy
+    from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
+
+    class SOFTVOLUME_Props(bpy.types.PropertyGroup):
+        dll_path: StringProperty(name="softvolume.dll", subtype="FILE_PATH", default=default_dll_path())
+        target_volume: FloatProperty(name="Target Volume", default=0.085, min=0.0001, soft_max=5.0)
+        cell_size: FloatProperty(name="Cell Size", default=0.065, min=0.005, soft_max=0.5)
+        skin_cell_size: FloatProperty(name="Skin Cell", default=0.06, min=0.005, soft_max=0.5)
+        locality: FloatProperty(name="Locality", default=0.0, min=0.0, soft_max=1.0)
+        iterations: IntProperty(name="Iterations", default=24, min=1, max=128)
+        flesh_quality: EnumProperty(name="Flesh", items=[("0", "Full", ""), ("2", "Adaptive", ""), ("1", "Preview", ""), ("3", "Live", "")], default="0")
+        skin_quality: EnumProperty(name="Skin", items=[("0", "Checked", ""), ("1", "Visual", ""), ("2", "None", "")], default="0")
+        last_status: StringProperty(name="Status", default="idle")
+
+    class SOFTVOLUME_OT_solve(bpy.types.Operator):
+        bl_idname = "softvolume.solve_once"
+        bl_label = "Solve Flesh & Skin"
+        def execute(self, context):
+            try:
+                solve_scene(context, live_override=False)
+                return {"FINISHED"}
+            except Exception as exc:
+                self.report({"ERROR"}, str(exc))
+                return {"CANCELLED"}
+
+    class SOFTVOLUME_OT_reset(bpy.types.Operator):
+        bl_idname = "softvolume.reset_solver"
+        bl_label = "Reset Solver"
+        def execute(self, context):
+            if _api is not None and _solver:
+                _api.reset(_solver)
+            context.scene.softvolume_props.last_status = "reset"
+            return {"FINISHED"}
+
+    class SOFTVOLUME_PT_panel(bpy.types.Panel):
+        bl_label = "SoftVolume Flesh & Skin"
+        bl_idname = "SOFTVOLUME_PT_panel"
+        bl_space_type = "VIEW_3D"
+        bl_region_type = "UI"
+        bl_category = "SoftVolume"
+        def draw(self, context):
+            p = context.scene.softvolume_props
+            col = self.layout.column(align=True)
+            col.prop(p, "dll_path")
+            col.separator()
+            col.prop(p, "target_volume")
+            col.prop(p, "cell_size")
+            col.prop(p, "skin_cell_size")
+            col.prop(p, "locality")
+            col.prop(p, "iterations")
+            col.prop(p, "flesh_quality")
+            col.prop(p, "skin_quality")
+            col.separator()
+            col.operator("softvolume.solve_once", icon="PLAY")
+            col.operator("softvolume.reset_solver", icon="FILE_REFRESH")
+            col.label(text=p.last_status)
+
+    _CLASSES = [SOFTVOLUME_Props, SOFTVOLUME_OT_solve, SOFTVOLUME_OT_reset, SOFTVOLUME_PT_panel]
+
+    def register():
+        for cls in _CLASSES:
+            bpy.utils.register_class(cls)
+        bpy.types.Scene.softvolume_props = bpy.props.PointerProperty(type=SOFTVOLUME_Props)
+
+    def unregister():
+        destroy_solver()
+        del bpy.types.Scene.softvolume_props
+        for cls in reversed(_CLASSES):
+            bpy.utils.unregister_class(cls)
+except ImportError:
+    pass
