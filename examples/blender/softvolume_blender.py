@@ -263,6 +263,39 @@ try:
                 self.report({"ERROR"}, str(exc))
                 return {"CANCELLED"}
 
+    class SOFTVOLUME_OT_make_demo(bpy.types.Operator):
+        bl_idname = "softvolume.make_demo"
+        bl_label = "Create Test Rig"
+        def execute(self, context):
+            col = context.scene.collection
+            #spawn a simple stretched icosphere bone, 3 flesh control empties, and a muscle solid
+            bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.08, location=(0.0, 0.0, 0.0))
+            bone = context.active_object
+            bone.name = "SOFTVOLUME_Bone_01"
+            bone.scale = (3.8, 1.0, 1.0)
+            bpy.ops.object.transform_apply(scale=True)
+            bone["softvolume_role"] = "bone"
+
+            bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.075, location=(0.02, 0.14, 0.03))
+            mus = context.active_object
+            mus.name = "SOFTVOLUME_Muscle_01"
+            mus.scale = (2.1, 1.0, 1.0)
+            bpy.ops.object.transform_apply(scale=True)
+            mus["softvolume_role"] = "muscle"
+
+            pts = [(-0.12, 0.21, 0.0, 0.7), (0.04, 0.25, 0.03, 0.85), (0.16, 0.19, -0.02, 0.7)]
+            for idx, (x, y, z, tight) in enumerate(pts):
+                emp = bpy.data.objects.new(f"SOFTVOLUME_Point_{idx + 1:02d}", None)
+                emp.empty_display_type = "SPHERE"
+                emp.empty_display_size = 0.025
+                emp.location = (x, y, z)
+                emp["softvolume_role"] = "point"
+                emp["softvolume_tightness"] = tight
+                col.objects.link(emp)
+
+            context.scene.softvolume_props.last_status = "created test rig"
+            return {"FINISHED"}
+
     class SOFTVOLUME_OT_reset(bpy.types.Operator):
         bl_idname = "softvolume.reset_solver"
         bl_label = "Reset Solver"
@@ -291,11 +324,12 @@ try:
             col.prop(p, "flesh_quality")
             col.prop(p, "skin_quality")
             col.separator()
+            col.operator("softvolume.make_demo", icon="MESH_ICOSPHERE")
             col.operator("softvolume.solve_once", icon="PLAY")
             col.operator("softvolume.reset_solver", icon="FILE_REFRESH")
             col.label(text=p.last_status)
 
-    _CLASSES = [SOFTVOLUME_Props, SOFTVOLUME_OT_solve, SOFTVOLUME_OT_reset, SOFTVOLUME_PT_panel]
+    _CLASSES = [SOFTVOLUME_Props, SOFTVOLUME_OT_make_demo, SOFTVOLUME_OT_solve, SOFTVOLUME_OT_reset, SOFTVOLUME_PT_panel]
 
     def register():
         for cls in _CLASSES:
