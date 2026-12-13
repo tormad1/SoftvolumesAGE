@@ -332,14 +332,24 @@ try:
             col.label(text=p.last_status)
 
     _CLASSES = [SOFTVOLUME_Props, SOFTVOLUME_OT_make_demo, SOFTVOLUME_OT_solve, SOFTVOLUME_OT_reset, SOFTVOLUME_PT_panel]
+    _busy = False
 
     def on_live_tick(scene, depsgraph=None):
-        if not hasattr(scene, "softvolume_props") or not scene.softvolume_props.live_update:
+        global _busy
+        if _busy or not hasattr(scene, "softvolume_props") or not scene.softvolume_props.live_update:
             return
+        #ignore depsgraph pings triggered by our own SOFTVOLUME_Flesh / SOFTVOLUME_Skin writes
+        if depsgraph is not None:
+            touched = any(isinstance(u.id, bpy.types.Object) and u.id.get("softvolume_role") in ("bone", "point", "muscle") for u in depsgraph.updates)
+            if not touched:
+                return
+        _busy = True
         try:
             solve_scene(bpy.context, live_override=True)
         except Exception as exc:
             scene.softvolume_props.last_status = str(exc)
+        finally:
+            _busy = False
 
     def register():
         for cls in _CLASSES:
