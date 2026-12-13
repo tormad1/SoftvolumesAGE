@@ -250,6 +250,7 @@ try:
         iterations: IntProperty(name="Iterations", default=24, min=1, max=128)
         flesh_quality: EnumProperty(name="Flesh", items=[("0", "Full", ""), ("2", "Adaptive", ""), ("1", "Preview", ""), ("3", "Live", "")], default="0")
         skin_quality: EnumProperty(name="Skin", items=[("0", "Checked", ""), ("1", "Visual", ""), ("2", "None", "")], default="0")
+        live_update: BoolProperty(name="Live Update", default=False)
         last_status: StringProperty(name="Status", default="idle")
 
     class SOFTVOLUME_OT_solve(bpy.types.Operator):
@@ -323,6 +324,7 @@ try:
             col.prop(p, "iterations")
             col.prop(p, "flesh_quality")
             col.prop(p, "skin_quality")
+            col.prop(p, "live_update")
             col.separator()
             col.operator("softvolume.make_demo", icon="MESH_ICOSPHERE")
             col.operator("softvolume.solve_once", icon="PLAY")
@@ -331,12 +333,26 @@ try:
 
     _CLASSES = [SOFTVOLUME_Props, SOFTVOLUME_OT_make_demo, SOFTVOLUME_OT_solve, SOFTVOLUME_OT_reset, SOFTVOLUME_PT_panel]
 
+    def on_live_tick(scene, depsgraph=None):
+        if not hasattr(scene, "softvolume_props") or not scene.softvolume_props.live_update:
+            return
+        try:
+            solve_scene(bpy.context, live_override=True)
+        except Exception as exc:
+            scene.softvolume_props.last_status = str(exc)
+
     def register():
         for cls in _CLASSES:
             bpy.utils.register_class(cls)
         bpy.types.Scene.softvolume_props = bpy.props.PointerProperty(type=SOFTVOLUME_Props)
+        bpy.app.handlers.frame_change_post.append(on_live_tick)
+        bpy.app.handlers.depsgraph_update_post.append(on_live_tick)
 
     def unregister():
+        if on_live_tick in bpy.app.handlers.frame_change_post:
+            bpy.app.handlers.frame_change_post.remove(on_live_tick)
+        if on_live_tick in bpy.app.handlers.depsgraph_update_post:
+            bpy.app.handlers.depsgraph_update_post.remove(on_live_tick)
         destroy_solver()
         del bpy.types.Scene.softvolume_props
         for cls in reversed(_CLASSES):
