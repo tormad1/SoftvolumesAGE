@@ -75,6 +75,7 @@ class SoftVolumeApi(ctypes.Structure):
 _dll = None
 _api = None
 _solver = None
+_loaded_path = ""
 
 
 def default_dll_path():
@@ -89,11 +90,28 @@ def default_dll_path():
     return repo_p
 
 
+def resolve_dll_path(path):
+    p = path.strip() if path else ""
+    if not p:
+        p = default_dll_path()
+    try:
+        import bpy
+        p = bpy.path.abspath(p)
+    except ImportError:
+        pass
+    p = os.path.abspath(p)
+    if not os.path.exists(p):
+        raise RuntimeError(f"softvolume.dll not found at: {p}")
+    return p
+
+
 def load_api(path):
-    global _dll, _api
-    if _api is not None:
+    global _dll, _api, _loaded_path
+    full_p = resolve_dll_path(path)
+    if _api is not None and _loaded_path == full_p:
         return _api
-    _dll = ctypes.CDLL(path)
+    destroy_solver()
+    _dll = ctypes.CDLL(full_p)
     #fixed 64 bit pointer truncation: ctypes defaults restype to c_int unless specified
     _dll.softvolume_get_api.argtypes = [ctypes.c_uint32]
     _dll.softvolume_get_api.restype = ctypes.POINTER(SoftVolumeApi)
@@ -104,6 +122,7 @@ def load_api(path):
     if api.abi_version != SOFTVOLUME_ABI_VERSION or api.struct_size != ctypes.sizeof(SoftVolumeApi):
         raise RuntimeError("softvolume.dll ABI struct size mismatch")
     _api = api
+    _loaded_path = full_p
     return _api
 
 
@@ -185,10 +204,10 @@ def write_blender_mesh(name, surf, collection):
 
 
 #gather tagged scene objects (softvolume_role = bone, point, muscle) and run softvolume.dll
-def solve_scene(context, live_override=False):
+def solve_scene(context, live_override=False, depsgraph=None):
     props = context.scene.softvolume_props
     api, sol = ensure_solver(props.dll_path)
-    deps = context.evaluated_depsgraph_get()
+    deps = depsgraph if depsgraph is not None else context.evaluated_depsgraph_get()
 
     bone_objs = [o for o in context.scene.objects if o.type == "MESH" and o.get("softvolume_role") == "bone"]
     pt_objs = [o for o in context.scene.objects if o.get("softvolume_role") == "point"]
@@ -349,7 +368,7 @@ try:
                 return
         _busy = True
         try:
-            solve_scene(bpy.context, live_override=True)
+            solve_scene(bpy.context, live_override=True, depsgraph=depsgraph)
         except Exception as exc:
             scene.softvolume_props.last_status = str(exc)
         finally:
