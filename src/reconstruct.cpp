@@ -49,14 +49,35 @@ Mesh seedFromGrid(const Region &reg, double cs, const std::vector<detail::SeamSe
     Vec3 hi(-1e30, -1e30, -1e30);
     auto grow = [&](const Vec3 &v) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); };
 
+    double rad = std::max(cs * 2.0, 0.06);
     std::vector<detail::SurfaceIndex> boneBvhs;
+    double boneVol = 0.0;
+    double boneArea = 0.0;
     for (const auto &bn : reg.bones) {
         for (const auto &v : bn.mesh.vertices) grow(v);
         boneBvhs.emplace_back(bn.isDot() ? Mesh{} : bn.mesh);
+        if (!bn.isDot() && !bn.mesh.faces.empty()) {
+            boneVol += enclosedVolume(bn.mesh);
+            for (const auto &f : bn.mesh.faces) boneArea += 0.5 * (bn.mesh.vertices[f[1]] - bn.mesh.vertices[f[0]]).cross(bn.mesh.vertices[f[2]] - bn.mesh.vertices[f[0]]).norm();
+        }
     }
-    for (const auto &pt : reg.points) grow(pt.position);
+    double estThick = boneArea > 1e-6 && reg.targetVolume > boneVol ? (reg.targetVolume - boneVol) / boneArea : rad;
+    double coverTol = std::max(rad * 0.85, 0.75 * estThick);
+    std::vector<Vec3> seedPts;
+    for (const auto &pt : reg.points) {
+        bool covered = false;
+        if (pt.tightness <= 1e-6) {
+            for (size_t bi = 0; bi < reg.bones.size(); ++bi) {
+                double bd = reg.bones[bi].isDot() ? (pt.position - reg.bones[bi].mesh.vertices[0]).norm() : boneBvhs[bi].signedDistance(pt.position);
+                if (bd <= coverTol) { covered = true; break; }
+            }
+        }
+        if (!covered) {
+            grow(pt.position);
+            seedPts.push_back(pt.position);
+        }
+    }
 
-    double rad = std::max(cs * 2.0, 0.06);
     double pad = rad + cs * 3.0;
     lo.array() -= pad;
     hi.array() += pad;
@@ -89,7 +110,7 @@ Mesh seedFromGrid(const Region &reg, double cs, const std::vector<detail::SeamSe
                             double bd = bn.isDot() ? (p - bn.mesh.vertices[0]).norm() - rad : boneBvhs[bi].signedDistance(p) - rad;
                             d = std::min(d, bd);
                         }
-                        for (const auto &pt : reg.points) d = std::min(d, (p - pt.position).norm() - rad);
+                        for (const auto &sp : seedPts) d = std::min(d, (p - sp).norm() - rad);
                         g.values[g.index(x, y, z)] = d;
                     }
                 }

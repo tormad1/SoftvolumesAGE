@@ -171,14 +171,23 @@ namespace detail {
 //collect control points that sit outside the bone solids so they drive one sided flesh pads
 std::vector<Vec3> freeControls(const Region &reg, double tol) {
     std::vector<SurfaceIndex> bvhs;
+    double boneVol = 0.0;
+    double boneArea = 0.0;
     for (const auto &bn : reg.bones) {
-        if (!bn.isDot() && !bn.mesh.faces.empty()) bvhs.emplace_back(bn.mesh);
+        if (!bn.isDot() && !bn.mesh.faces.empty()) {
+            bvhs.emplace_back(bn.mesh);
+            boneVol += enclosedVolume(bn.mesh);
+            for (const auto &f : bn.mesh.faces) boneArea += 0.5 * (bn.mesh.vertices[f[1]] - bn.mesh.vertices[f[0]]).cross(bn.mesh.vertices[f[2]] - bn.mesh.vertices[f[0]]).norm();
+        }
     }
+    double estThick = (boneArea > 1e-6 && reg.targetVolume > boneVol) ? (reg.targetVolume - boneVol) / boneArea : tol;
+    double zeroTol = std::max(tol, 0.75 * estThick);
     std::vector<Vec3> out;
     for (const auto &pt : reg.points) {
+        double lim = (pt.tightness <= 1e-6) ? zeroTol : tol;
         bool covered = false;
         for (const auto &bvh : bvhs) {
-            if (bvh.signedDistance(pt.position) <= tol) {
+            if (bvh.signedDistance(pt.position) <= lim) {
                 covered = true;
                 break;
             }
@@ -210,7 +219,8 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
         for (const auto &v : bn.mesh.vertices) grow(v);
         bvhs.emplace_back(bn.isDot() ? Mesh{} : bn.mesh);
     }
-    for (const auto &pt : reg.points) grow(pt.position);
+    std::vector<Vec3> freePts = freeControls(reg, cs * 0.25);
+    for (const auto &fp : freePts) grow(fp);
     for (const auto &s : seams) { grow(s.anchor); grow(s.site); }
 
     double rad = std::max(cs * 1.8, 0.05);
@@ -232,7 +242,6 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
         branches->secondGap.assign(total, 1e30);
     }
 
-    std::vector<Vec3> freePts = freeControls(reg, cs * 0.25);
     std::vector<Vec3> freeAnchors;
     freeAnchors.reserve(freePts.size());
     GuideSurface gs(reg);

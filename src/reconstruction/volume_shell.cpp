@@ -144,11 +144,13 @@ void alignSites(const Region &reg, const Mesh &seed, std::vector<int> &ptVert, s
 
     for (const auto &pr : pairs) {
         if (pr.a < 0 || pr.b < 0 || pr.a >= static_cast<int>(contacts.size()) || pr.b >= static_cast<int>(contacts.size())) continue;
-        //keep contact normals pointing along the shared pair direction so they dont twist
-        if (contacts[pr.a].normal.dot(pr.axis) < 0.0) contacts[pr.a].normal = -pr.axis;
-        else contacts[pr.a].normal = pr.axis;
-        if (contacts[pr.b].normal.dot(pr.axis) < 0.0) contacts[pr.b].normal = -pr.axis;
-        else contacts[pr.b].normal = pr.axis;
+        //only align contact normals when pr.axis actually points outward along the shell normal, never sideways along a tangent
+        if (std::abs(contacts[pr.a].normal.dot(pr.axis)) > 0.85) {
+            contacts[pr.a].normal = (contacts[pr.a].normal.dot(pr.axis) < 0.0) ? Vec3(-pr.axis) : pr.axis;
+        }
+        if (std::abs(contacts[pr.b].normal.dot(pr.axis)) > 0.85) {
+            contacts[pr.b].normal = (contacts[pr.b].normal.dot(pr.axis) < 0.0) ? Vec3(-pr.axis) : pr.axis;
+        }
 
         if (ptVert[pr.a] >= 0 && ptVert[pr.a] == ptVert[pr.b]) {
             int moveIdx = (reg.points[pr.a].tightness >= reg.points[pr.b].tightness) ? pr.b : pr.a;
@@ -312,16 +314,28 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         return best;
     };
 
+    SurfaceIndex seedBvh(m);
+    std::vector<int> ptContactIdx(reg.points.size(), -1);
     for (size_t k = 0; k < reg.points.size(); ++k) {
+        bool hardPin = effTight[k] >= 1.0 - 1e-6;
+        if (effTight[k] <= 1e-6 && !seedBvh.empty() && seedBvh.signedDistance(reg.points[k].position) <= 0.0) {
+            ptVert[k] = -1;
+            continue;
+        }
         int best = nearestVert(reg.points[k].position);
         ptVert[k] = best;
         if (best >= 0) {
             Vec3 n = (best < static_cast<int>(m.normals.size()) && m.normals[best].norm() > 1e-9) ? m.normals[best] : Vec3(0.0, 1.0, 0.0);
-            bool hardPin = effTight[k] >= 1.0 - 1e-6;
+            if (!hardPin && !seedBvh.empty()) {
+                ClosestHit hit = seedBvh.query(reg.points[k].position);
+                Vec3 outDir = reg.points[k].position - hit.pt;
+                if (outDir.norm() > 1e-9 && seedBvh.signedDistance(reg.points[k].position) > 0.0) n = outDir.normalized();
+            }
+            ptContactIdx[k] = static_cast<int>(contacts.size());
             contacts.push_back({best, reg.points[k].position, n, hardPin});
         }
     }
-    alignSites(reg, m, ptVert, contacts);
+    if (contacts.size() == reg.points.size()) alignSites(reg, m, ptVert, contacts);
 
     for (const auto &sp : supportPts) {
         int best = nearestVert(sp);
@@ -397,6 +411,24 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
 
         Eigen::MatrixXd blended = curX + omega * curR;
         for (int i = 0; i < nv; ++i) m.vertices[i] = blended.row(i).transpose();
+        //if any zero tightness point ended up outside after a shell step, wake up an outward contact for it
+        SurfaceIndex stepBvh;
+        bool builtStepBvh = false;
+        for (size_t k = 0; k < reg.points.size(); ++k) {
+            if (effTight[k] > 1e-6 || ptContactIdx[k] >= 0) continue;
+            if (!builtStepBvh) { stepBvh = SurfaceIndex(m); builtStepBvh = true; }
+            if (!stepBvh.empty() && stepBvh.signedDistance(reg.points[k].position) > 1e-5) {
+                int best = nearestVert(reg.points[k].position);
+                if (best >= 0) {
+                    ClosestHit hit = stepBvh.query(reg.points[k].position);
+                    Vec3 outDir = reg.points[k].position - hit.pt;
+                    Vec3 n = outDir.norm() > 1e-9 ? Vec3(outDir.normalized()) : ((best < static_cast<int>(m.normals.size()) && m.normals[best].norm() > 1e-9) ? m.normals[best] : Vec3(0.0, 1.0, 0.0));
+                    ptContactIdx[k] = static_cast<int>(contacts.size());
+                    contacts.push_back({best, reg.points[k].position, n, false});
+                    warmActive.push_back(1);
+                }
+            }
+        }
         projectFactoredContacts(m, en.factors, contacts, warmActive, targetVol, 4);
 
         //smooth local volume transfer weight so displaced flesh bulges near contacts first

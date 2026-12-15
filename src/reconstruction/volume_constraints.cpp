@@ -108,7 +108,7 @@ double projectVolumeContacts(Mesh &m, const std::vector<ShellContact> &contacts,
 //coupled contact and volume projection using small schur complement over active contacts
 //https://en.wikipedia.org/wiki/Schur_complement
 double projectFactoredContacts(Mesh &m, const PoseFactors &factors, const std::vector<ShellContact> &contacts, std::vector<unsigned char> &warmActive, double targetVol, int iters) {
-    if (!factors.ready || m.vertices.empty() || contacts.size() > 48) {
+    if (!factors.ready || m.vertices.empty()) {
         return projectVolumeContacts(m, contacts, targetVol, iters);
     }
     const int nv = static_cast<int>(m.vertices.size());
@@ -129,6 +129,7 @@ double projectFactoredContacts(Mesh &m, const PoseFactors &factors, const std::v
 
         const bool useVol = (targetVol > 0.0);
         const int nAct = static_cast<int>(act.size());
+        if (nAct > 48) return projectVolumeContacts(m, contacts, targetVol, iters);
         const int dim = nAct + (useVol ? 1 : 0);
         if (dim == 0) break;
 

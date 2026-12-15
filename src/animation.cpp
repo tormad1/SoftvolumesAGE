@@ -44,7 +44,7 @@ struct PointMotion {
     std::vector<Vec3> prevSamples;
     bool ready = false;
 
-    void bind(const Mesh &refMesh, const std::vector<Vec3> &refSamples) {
+    void bind(const Mesh &refMesh, const std::vector<Vec3> &refSamples, const std::vector<double> &scales = {}) {
         ready = false;
         const int nv = static_cast<int>(refMesh.vertices.size());
         if (nv == 0 || refMesh.faces.empty() || refSamples.empty()) return;
@@ -57,11 +57,13 @@ struct PointMotion {
         Eigen::VectorXd diagW = Eigen::VectorXd::Constant(nv, 1e-6);
 
         for (size_t i = 0; i < refSamples.size(); ++i) {
+            double mult = (i < scales.size()) ? scales[i] : 1.0;
+            if (mult <= 1e-6) continue;
             detail::ClosestHit hit = bvh.query(refSamples[i]);
             if (hit.face < 0) continue;
             const Face &f = refMesh.faces[hit.face];
             int bestC = (hit.bary[0] >= hit.bary[1] && hit.bary[0] >= hit.bary[2]) ? f[0] : (hit.bary[1] >= hit.bary[2] ? f[1] : f[2]);
-            double w = std::max(sm.mass[bestC], 1e-4) * 20.0;
+            double w = std::max(sm.mass[bestC], 1e-4) * 20.0 * mult;
             sampleVerts[i] = bestC;
             sampleWeights[i] = w;
             diagW[bestC] += w;
@@ -207,14 +209,21 @@ struct PoseSolver::Impl {
         return true;
     }
 
-    std::vector<Vec3> collectSamples(const Region &reg) const {
+    std::vector<Vec3> collectSamples(const Region &reg, std::vector<double> *scalesOut = nullptr) const {
         std::vector<Vec3> pts;
+        if (scalesOut) scalesOut->clear();
         for (const auto &bn : reg.bones) {
-            for (const auto &v : bn.mesh.vertices) pts.push_back(v);
+            for (const auto &v : bn.mesh.vertices) {
+                pts.push_back(v);
+                if (scalesOut) scalesOut->push_back(1.0);
+            }
         }
-        //skip independent animated control points so they shape flesh without dragging the rest carrier sheet
+        //skip zero tightness and independent animated control points so buried loose points do not drag the carrier sheet
         for (const auto &pt : reg.points) {
-            if (!independentIds.count(pt.id)) pts.push_back(pt.position);
+            if (!independentIds.count(pt.id) && pt.tightness > 1e-6) {
+                pts.push_back(pt.position);
+                if (scalesOut) scalesOut->push_back(std::clamp(pt.tightness, 0.0, 1.0));
+            }
         }
         return pts;
     }
@@ -225,7 +234,9 @@ struct PoseSolver::Impl {
         liveStates.resize(refRes.regions.size());
         liveStresses.resize(refRes.regions.size());
         for (size_t i = 0; i < refRes.regions.size() && i < refReq.regions.size(); ++i) {
-            motions[i].bind(refRes.regions[i].mesh, collectSamples(refReq.regions[i]));
+            std::vector<double> scales;
+            auto samples = collectSamples(refReq.regions[i], &scales);
+            motions[i].bind(refRes.regions[i].mesh, samples, scales);
             liveMetrics[i].build(refRes.regions[i].mesh);
             liveStates[i].reset(static_cast<int>(refRes.regions[i].mesh.vertices.size()));
             liveStresses[i].tolerance = liveStressTol;
@@ -329,8 +340,11 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                 if (isLive) {
                     solved = std::move(carried);
                     detail::clipSurfaceToBones(solved, grouped.regions[i], grouped.settings.cellSize * 0.1);
+                    detail::SurfaceIndex liveBvh(solved);
                     std::vector<detail::ShellContact> contacts;
                     for (const auto &pt : grouped.regions[i].points) {
+                        bool hardPin = pt.tightness >= 1.0 - 1e-6;
+                        if (pt.tightness <= 1e-6 && !liveBvh.empty() && liveBvh.signedDistance(pt.position) <= 0.0) continue;
                         int best = -1;
                         double bestD2 = std::numeric_limits<double>::infinity();
                         for (int vi = 0; vi < static_cast<int>(solved.vertices.size()); ++vi) {
@@ -339,7 +353,12 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                         }
                         if (best >= 0) {
                             Vec3 n = (best < static_cast<int>(solved.normals.size()) && solved.normals[best].norm() > 1e-9) ? solved.normals[best] : Vec3(0.0, 1.0, 0.0);
-                            contacts.push_back({best, pt.position, n, pt.tightness >= 1.0 - 1e-6});
+                            if (!hardPin && !liveBvh.empty()) {
+                                detail::ClosestHit hit = liveBvh.query(pt.position);
+                                Vec3 outDir = pt.position - hit.pt;
+                                if (outDir.norm() > 1e-9 && liveBvh.signedDistance(pt.position) > 0.0) n = outDir.normalized();
+                            }
+                            contacts.push_back({best, pt.position, n, hardPin});
                         }
                     }
                     impl->liveStresses[i].evaluate(solved);

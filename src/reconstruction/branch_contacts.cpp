@@ -145,6 +145,11 @@ void seedControlSpans(Grid &g, const Region &reg, double cs) {
 
     for (const auto &pt : reg.points) {
         Vec3 rel = (pt.position - g.origin) * invC;
+        int cx = std::clamp(static_cast<int>(std::round(rel.x())), 0, nx - 1);
+        int cy = std::clamp(static_cast<int>(std::round(rel.y())), 0, ny - 1);
+        int cz = std::clamp(static_cast<int>(std::round(rel.z())), 0, nz - 1);
+        //buried zero tightness points already enclosed inside the grid need no extra puffing
+        if (pt.tightness <= 1e-6 && g.values[g.index(cx, cy, cz)] < -0.1 * cs) continue;
         int span = 2;
         int x0 = std::max(0, static_cast<int>(std::floor(rel.x())) - span);
         int x1 = std::min(nx - 1, static_cast<int>(std::ceil(rel.x())) + span);
