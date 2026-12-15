@@ -78,11 +78,15 @@ _solver = None
 
 
 def default_dll_path():
-    local = os.environ.get("LOCALAPPDATA", "")
-    p1 = os.path.join(local, "SoftVolume", "RepoBuild", "softvolume.dll")
-    if os.path.exists(p1):
-        return p1
-    return os.path.join(local, "SoftVolume", "Standalone", "x64-Release", "softvolume.dll")
+    env_p = os.environ.get("SOFTVOLUME_DLL_PATH", "")
+    if env_p and os.path.exists(env_p):
+        return env_p
+    here = os.path.dirname(os.path.abspath(__file__))
+    local_p = os.path.join(here, "softvolume.dll")
+    if os.path.exists(local_p):
+        return local_p
+    repo_p = os.path.normpath(os.path.join(here, "..", "..", "build", "x64-release", "softvolume.dll"))
+    return repo_p
 
 
 def load_api(path):

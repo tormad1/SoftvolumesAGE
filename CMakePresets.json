@@ -5,7 +5,7 @@
       "name": "x64-release",
       "displayName": "x64 Release (Ninja)",
       "generator": "Ninja",
-      "binaryDir": "$env{LOCALAPPDATA}/SoftVolume/Standalone/x64-Release",
+      "binaryDir": "${sourceDir}/build/x64-release",
       "architecture": {
         "value": "x64",
         "strategy": "external"
@@ -18,7 +18,7 @@
       "name": "x64-debug",
       "displayName": "x64 Debug (Ninja)",
       "generator": "Ninja",
-      "binaryDir": "$env{LOCALAPPDATA}/SoftVolume/Standalone/x64-Debug",
+      "binaryDir": "${sourceDir}/build/x64-debug",
       "architecture": {
         "value": "x64",
         "strategy": "external"

@@ -11,16 +11,18 @@ Standalone C++20 geometry library (`softvolume_core`) and Windows C ABI 1 plugin
 - `third_party/eigen/` — bundled Eigen headers for offline builds
 - `docs/` — design specification and figures
 
-## Building out of tree (Windows / MSVC / Ninja)
+## Building (Windows / MSVC / Ninja)
 
-Open a Visual Studio x64 Native Tools command prompt (or launch Visual Studio via `Open-SoftVolume.cmd`) and build with the bundled Ninja preset:
+Open a Visual Studio x64 Native Tools command prompt (or launch Visual Studio via `Open-SoftVolume.cmd`) and build with the bundled Ninja preset into `build/x64-release/`:
 
 ```cmd
 cmake --preset x64-release
 cmake --build --preset x64-release
 ```
 
-To stage an offline zip archive and SHA-256 checksums under `%LOCALAPPDATA%\SoftVolume\dist`:
+This writes `softvolume.dll`, `softvolume.lib`, and `softvolume_core.lib` to `build/x64-release/`.
+
+To stage an offline zip archive and SHA-256 checksums under `dist/`:
 
 ```powershell
 .\pack.ps1
