@@ -7,6 +7,7 @@ Standalone C++20 geometry library (`softvolume_core`) and Windows C ABI 1 plugin
 - `include/softvolume/` — public C++ headers (`softvolume.hpp`, `animation.hpp`, `couplings.hpp`, `exterior.hpp`, `redistribution.hpp`, `solve_frame.hpp`, `support_volume.hpp`) and C ABI 1 header (`plugin.h`)
 - `src/` — core geometry, BVH, couplings, exterior skin wrap, sequence solver, and `src/reconstruction/` shell and live solvers
 - `plugin/` — C ABI 1 `softvolume.dll` wrapper (`plugin.cpp`)
+- `examples/` — minimal host integrations (`examples/blender/softvolume_blender.py` and `examples/unity/Scripts/`)
 - `third_party/eigen/` — bundled Eigen headers for offline builds
 - `docs/` — design specification and figures
 

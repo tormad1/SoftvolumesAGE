@@ -12,4 +12,6 @@ out/
 dist/
 *.zip
 SHA256SUMS.txt
+__pycache__/
+*.pyc
 CMakeUserPresets.json
