@@ -301,10 +301,11 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
 
     //assemble coupled regions first so bound pose checks and motions operate on the solved group layout
     CouplingLayout layout = resolveCouplings(req);
-    ReconstructionRequest grouped = req;
-    grouped.regions.clear();
-    grouped.couplings.clear();
-    for (const auto &grp : layout.groups) grouped.regions.push_back(grp.assembled);
+    ReconstructionRequest grouped;
+    grouped.settings = req.settings;
+    grouped.joins = req.joins;
+    grouped.regions.reserve(layout.groups.size());
+    for (auto &grp : layout.groups) grouped.regions.push_back(std::move(grp.assembled));
 
     if (impl->compatible(grouped) && impl->refRes.regions.size() == grouped.regions.size()) {
         out.reconstruction.diagnostics = detail::validateBoundPose(grouped, impl->lastReq);
@@ -314,7 +315,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
 
         if (impl->carryFit(grouped, out.reconstruction)) {
             out.pass = PosePass::Rigid;
-            impl->lastReq = grouped;
+            impl->lastReq = std::move(grouped);
             impl->lastRes = out.reconstruction;
             return out;
         }
@@ -339,7 +340,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                 Mesh solved;
                 if (isLive) {
                     solved = std::move(carried);
-                    detail::clipSurfaceToBones(solved, grouped.regions[i], grouped.settings.cellSize * 0.1);
+                    detail::clipSurfaceToBones(solved, grouped.regions[i], grouped.settings.cellSize * 0.1, &impl->boundContacts[i].boneBvhs);
                     detail::SurfaceIndex liveBvh(solved);
                     std::vector<detail::ShellContact> contacts;
                     for (const auto &pt : grouped.regions[i].points) {
@@ -365,7 +366,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                     detail::advanceLive(solved, impl->liveMetrics[i], contacts, grouped.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
                     detail::finishSurface(solved, impl->refRes.regions[i].mesh.normals, &impl->liveStates[i]);
                 } else {
-                    if (isAdaptive) detail::clipSurfaceToBones(carried, grouped.regions[i], grouped.settings.cellSize * 0.15);
+                    if (isAdaptive) detail::clipSurfaceToBones(carried, grouped.regions[i], grouped.settings.cellSize * 0.15, &impl->boundContacts[i].boneBvhs);
                     solved = detail::solveVolumeShell(grouped.regions[i], carried, grouped.regions[i].targetVolume, budget, {}, false, 0.0, grouped.settings.volume, grouped.settings.stressReference);
                     if (isAdaptive) {
                         std::vector<detail::ShellContact> localContacts;
@@ -396,8 +397,8 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
         }
 
         if (out.reconstruction.ok()) {
-            impl->lastReq = grouped;
-            impl->lastRes = out.reconstruction;
+            impl->lastReq = std::move(grouped);
+            if (!out.displayOnly) impl->lastRes = out.reconstruction;
             impl->lastSettled = !out.displayOnly;
         }
         return out;
@@ -406,9 +407,9 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
     out.reconstruction = reconstruct(req);
     out.pass = PosePass::Initial;
     if (out.reconstruction.ok()) {
-        impl->refReq = grouped;
+        impl->refReq = std::move(grouped);
         impl->refRes = out.reconstruction;
-        impl->lastReq = grouped;
+        impl->lastReq = impl->refReq;
         impl->lastRes = out.reconstruction;
         impl->lastSettled = true;
         impl->bindMotions();
