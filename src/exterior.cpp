@@ -466,9 +466,11 @@ void liftContactGrouped(Mesh &skin, const std::vector<Mesh> &obstacles, double c
     if (skin.faces.empty() || obstacles.empty()) return;
     detail::SurfaceIndex skinBvh;
     if (!detail::verifiedPose(skin, skinBvh)) skinBvh = detail::SurfaceIndex(skin);
-    std::vector<double> extra(skin.vertices.size(), 0.0);
+    std::vector<std::vector<double>> byObstacle(obstacles.size(), std::vector<double>(skin.vertices.size(), 0.0));
 
-    for (const auto &obs : obstacles) {
+    detail::parallelFor(static_cast<int>(obstacles.size()), [&](int oi) {
+        const auto &obs = obstacles[oi];
+        auto &extra = byObstacle[oi];
         ObstacleGroups groups;
         groups.build(obs);
         for (const auto &block : groups.blocks) {
@@ -489,10 +491,12 @@ void liftContactGrouped(Mesh &skin, const std::vector<Mesh> &obstacles, double c
                 }
             }
         }
-    }
+    });
 
     for (size_t i = 0; i < skin.vertices.size(); ++i) {
-        if (extra[i] > 0.0) skin.vertices[i] += extra[i] * skin.normals[i];
+        double extra = 0.0;
+        for (const auto &part : byObstacle) extra = std::max(extra, part[i]);
+        if (extra > 0.0) skin.vertices[i] += extra * skin.normals[i];
     }
     detail::computeNormals(skin);
 }
