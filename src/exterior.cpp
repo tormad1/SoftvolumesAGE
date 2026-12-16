@@ -176,9 +176,12 @@ struct Enclosure {
 };
 
 //compute outward normal lift needed at one skin vertex against all obstacle solids
-double liftSample(const Vec3 &p, const Vec3 &n, const std::vector<detail::SurfaceIndex> &obsBvhs, double clearance) {
+double liftSample(const Vec3 &p, const Vec3 &n, const std::vector<detail::SurfaceIndex> &obsBvhs,
+                  const std::vector<Box> &obsBoxes, double clearance) {
     double need = 0.0;
-    for (const auto &bvh : obsBvhs) {
+    for (size_t i = 0; i < obsBvhs.size(); ++i) {
+        if (!obsBoxes[i].contains(p)) continue;
+        const auto &bvh = obsBvhs[i];
         detail::ContactHit hit = bvh.queryContact(p);
         double pen = clearance - hit.signedDist;
         if (pen > 0.0) {
@@ -564,22 +567,28 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
 
     std::vector<detail::SurfaceIndex> activeBvhs;
     std::vector<Mesh> activeMeshes;
+    std::vector<Box> activeBoxes;
     activeBvhs.reserve(ws.broad.activeObs.size());
     activeMeshes.reserve(ws.broad.activeObs.size());
+    activeBoxes.reserve(ws.broad.activeObs.size());
     for (int idx : ws.broad.activeObs) {
         activeBvhs.push_back(ws.obsBvhs[idx]);
         activeMeshes.push_back(obstacles[idx]);
+        Box box = meshBounds(obstacles[idx]);
+        box.min().array() -= std::max(clearance, 0.0);
+        box.max().array() += std::max(clearance, 0.0);
+        activeBoxes.push_back(box);
     }
 
     const int nv = static_cast<int>(skin.vertices.size());
     if (nv >= 256) {
         detail::parallelFor(nv, [&](int i) {
-            double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, clearance);
+            double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, activeBoxes, clearance);
             ws.lift[i] = std::max(ws.lift[i], need);
         });
     } else {
         for (int i = 0; i < nv; ++i) {
-            double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, clearance);
+            double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, activeBoxes, clearance);
             ws.lift[i] = std::max(ws.lift[i], need);
         }
     }
