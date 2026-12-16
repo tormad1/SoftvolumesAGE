@@ -2,6 +2,7 @@ bl_info = {"name": "SoftVolume Flesh & Skin", "author": "SoftVolume", "version":
 
 import ctypes
 import os
+import time
 
 #ctypes bindings mirroring include/softvolume/plugin.h ABI 1
 #https://en.wikipedia.org/wiki/Foreign_function_interface
@@ -101,6 +102,9 @@ def resolve_dll_path(path):
         pass
     p = os.path.abspath(p)
     if not os.path.exists(p):
+        fb = os.path.abspath(default_dll_path())
+        if os.path.exists(fb):
+            return fb
         raise RuntimeError(f"softvolume.dll not found at: {p}")
     return p
 
@@ -165,7 +169,7 @@ def read_blender_mesh(obj, depsgraph):
         ev.to_mesh_clear()
 
 
-#create or update a blender mesh object from an SoftVolumeSurface output buffer
+#create or update a blender mesh object from a SoftVolumeSurface output buffer
 def write_blender_mesh(name, surf, collection):
     import bpy
     nv = surf.mesh.vertex_count
@@ -203,30 +207,200 @@ def write_blender_mesh(name, surf, collection):
     return obj
 
 
-#gather tagged scene objects (softvolume_role = bone, point, muscle) and run softvolume.dll
-def solve_scene(context, live_override=False, depsgraph=None):
-    props = context.scene.softvolume_props
-    api, sol = ensure_solver(props.dll_path)
-    deps = depsgraph if depsgraph is not None else context.evaluated_depsgraph_get()
+#ensure a clean viewport and EEVEE translucent material exists and is assigned to obj
+def apply_layer_material(obj, mat_name, rgba, wire=False):
+    import bpy
+    if obj is None or obj.type != "MESH":
+        return
+    obj.color = rgba
+    obj.show_wire = bool(wire)
+    mat = bpy.data.materials.get(mat_name)
+    if mat is None:
+        mat = bpy.data.materials.new(name=mat_name)
+        mat.use_nodes = True
+    mat.diffuse_color = rgba
+    if rgba[3] < 0.999:
+        if hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = "BLENDED"
+        elif hasattr(mat, "blend_method"):
+            mat.blend_method = "BLEND"
+    if mat.use_nodes and mat.node_tree is not None:
+        bsdf = next((n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is not None:
+            if "Base Color" in bsdf.inputs:
+                bsdf.inputs["Base Color"].default_value = (rgba[0], rgba[1], rgba[2], 1.0)
+            if "Roughness" in bsdf.inputs:
+                bsdf.inputs["Roughness"].default_value = 0.42
+            if "Alpha" in bsdf.inputs:
+                bsdf.inputs["Alpha"].default_value = rgba[3]
+    if len(obj.data.materials) == 0:
+        obj.data.materials.append(mat)
+    else:
+        obj.data.materials[0] = mat
 
-    bone_objs = [o for o in context.scene.objects if o.type == "MESH" and o.get("softvolume_role") == "bone"]
-    pt_objs = [o for o in context.scene.objects if o.get("softvolume_role") == "point"]
-    mus_objs = [o for o in context.scene.objects if o.type == "MESH" and o.get("softvolume_role") == "muscle"]
+
+def get_points_collection(scene):
+    import bpy
+    col = bpy.data.collections.get("SoftVolume_Points")
+    if col is None:
+        col = bpy.data.collections.new("SoftVolume_Points")
+        scene.collection.children.link(col)
+    elif col.name not in scene.collection.children:
+        scene.collection.children.link(col)
+    return col
+
+
+def nearest_bone_object(scene, world_pos):
+    bones = [o for o in scene.objects if o.type == "MESH" and o.get("softvolume_role") == "bone"]
+    if not bones:
+        return None
+    return min(bones, key=lambda b: (b.matrix_world.translation - world_pos).length_squared)
+
+
+def parent_keep_world(child_obj, parent_obj):
+    if parent_obj is None:
+        return
+    mw = child_obj.matrix_world.copy()
+    child_obj.parent = parent_obj
+    child_obj.matrix_parent_inverse = parent_obj.matrix_world.inverted()
+    child_obj.matrix_world = mw
+
+
+#farthest point sampling across evaluated bone triangles so auto surround works on any arbitrary mesh
+#https://en.wikipedia.org/wiki/Farthest-first_traversal
+def sample_bone_surface_points(bone_obj, depsgraph, count, offset):
+    ev = bone_obj.evaluated_get(depsgraph)
+    me = ev.to_mesh()
+    mw = ev.matrix_world
+    nmat = mw.to_3x3().inverted_safe().transposed()
+    try:
+        me.calc_loop_triangles()
+        candidates = []
+        for v in me.vertices:
+            wp = mw @ v.co
+            wn = (nmat @ v.normal).normalized()
+            candidates.append((wp, wn))
+        for tri in me.loop_triangles:
+            v0 = mw @ me.vertices[tri.vertices[0]].co
+            v1 = mw @ me.vertices[tri.vertices[1]].co
+            v2 = mw @ me.vertices[tri.vertices[2]].co
+            fn = (v1 - v0).cross(v2 - v0)
+            if fn.length <= 1e-12:
+                continue
+            fn.normalize()
+            for w0, w1, w2 in ((0.3333, 0.3333, 0.3334), (0.6, 0.2, 0.2), (0.2, 0.6, 0.2), (0.2, 0.2, 0.6), (0.5, 0.5, 0.0), (0.0, 0.5, 0.5), (0.5, 0.0, 0.5)):
+                candidates.append((w0 * v0 + w1 * v1 + w2 * v2, fn))
+        if not candidates or count <= 0:
+            return []
+        chosen = [candidates[0]]
+        min_d2 = [(c[0] - chosen[0][0]).length_squared for c in candidates]
+        target = min(count, len(candidates))
+        while len(chosen) < target:
+            best_i = max(range(len(candidates)), key=lambda idx: min_d2[idx])
+            pick = candidates[best_i]
+            chosen.append(pick)
+            for idx, cand in enumerate(candidates):
+                d2 = (cand[0] - pick[0]).length_squared
+                if d2 < min_d2[idx]:
+                    min_d2[idx] = d2
+        return [wp + offset * wn for wp, wn in chosen]
+    finally:
+        ev.to_mesh_clear()
+
+
+#gather tagged scene objects (softvolume_role = bone, point, muscle) and run softvolume.dll
+def solve_scene(scene, live_override=False, depsgraph=None):
+    import bpy
+    t0 = time.perf_counter()
+    props = scene.softvolume_props
+    api, sol = ensure_solver(props.dll_path)
+    deps = depsgraph if depsgraph is not None else bpy.context.evaluated_depsgraph_get()
+
+    bone_objs = sorted([o for o in scene.objects if o.type == "MESH" and o.get("softvolume_role") == "bone"], key=lambda o: o.name)
+    pt_objs = sorted([o for o in scene.objects if o.get("softvolume_role") == "point"], key=lambda o: o.name)
+    mus_objs = sorted([o for o in scene.objects if o.type == "MESH" and o.get("softvolume_role") == "muscle"], key=lambda o: o.name)
     if not bone_objs:
-        raise RuntimeError("no mesh objects tagged with custom property softvolume_role = bone")
+        raise RuntimeError("no mesh objects tagged as Bone (select a closed mesh and click Set Bone)")
+
+    if props.auto_materials and not live_override:
+        for b in bone_objs:
+            apply_layer_material(b, "SoftVolume_Mat_Bone", (0.92, 0.89, 0.80, 1.0))
+        for m in mus_objs:
+            apply_layer_material(m, "SoftVolume_Mat_Muscle", (0.78, 0.18, 0.18, 0.88))
 
     keep = []
-    bones_arr = (SoftVolumeBone * len(bone_objs))()
+    bone_index_by_name = {o.name: i for i, o in enumerate(bone_objs)}
+    bone_meshes = []
+    bone_centers = []
+    bone_bboxes = []
     for i, obj in enumerate(bone_objs):
         va, fa, am = read_blender_mesh(obj, deps)
         keep.extend([va, fa])
-        bones_arr[i] = SoftVolumeBone(i + 1, am)
+        bone_meshes.append(am)
+        bone_centers.append(obj.matrix_world.translation.copy())
+        dims = obj.dimensions
+        bone_bboxes.append(max(dims.x * dims.y * dims.z, 1e-5))
 
-    pts_arr = (SoftVolumePoint * len(pt_objs))() if pt_objs else None
-    for i, obj in enumerate(pt_objs):
-        w = obj.matrix_world.translation
-        tight = float(obj.get("softvolume_tightness", 0.7))
-        pts_arr[i] = SoftVolumePoint(100 + i, 1, SoftVolumeVec3(w.x, w.y, w.z), max(0.0, min(1.0, tight)), 0, SoftVolumeVec3(1.0, 0.0, 0.0))
+    #assign each point to its parent bone if tagged as bone, otherwise nearest bone
+    pt_id_by_name = {o.name: 100 + i for i, o in enumerate(pt_objs)}
+    pt_bone_slot = []
+    for obj in pt_objs:
+        if obj.parent is not None and obj.parent.name in bone_index_by_name:
+            pt_bone_slot.append(bone_index_by_name[obj.parent.name])
+        else:
+            w = obj.matrix_world.translation
+            best_b = min(range(len(bone_objs)), key=lambda bi: (bone_centers[bi] - w).length_squared)
+            pt_bone_slot.append(best_b)
+
+    #collect coupled point pairs across bones
+    coupling_pairs = []
+    seen_pairs = set()
+    for obj in pt_objs:
+        partner_name = obj.get("softvolume_coupled_to", "")
+        if partner_name and partner_name in pt_id_by_name and partner_name != obj.name:
+            a = min(pt_id_by_name[obj.name], pt_id_by_name[partner_name])
+            b = max(pt_id_by_name[obj.name], pt_id_by_name[partner_name])
+            if (a, b) not in seen_pairs:
+                seen_pairs.add((a, b))
+                coupling_pairs.append((a, b))
+
+    use_modular = len(bone_objs) > 1 and len(coupling_pairs) > 0
+    if use_modular:
+        total_box = sum(bone_bboxes)
+        regs_arr = (SoftVolumeRegion * len(bone_objs))()
+        for bi, b_obj in enumerate(bone_objs):
+            b_single = (SoftVolumeBone * 1)(SoftVolumeBone(bi + 1, bone_meshes[bi]))
+            keep.append(b_single)
+            owned = [pi for pi, slot in enumerate(pt_bone_slot) if slot == bi]
+            p_arr = (SoftVolumePoint * len(owned))() if owned else None
+            if p_arr is not None:
+                keep.append(p_arr)
+            for k, pi in enumerate(owned):
+                po = pt_objs[pi]
+                w = po.matrix_world.translation
+                tight = float(po.get("softvolume_tightness", getattr(po, "softvolume_tightness", 0.0)))
+                p_arr[k] = SoftVolumePoint(100 + pi, bi + 1, SoftVolumeVec3(w.x, w.y, w.z), max(0.0, min(1.0, tight)), 0, SoftVolumeVec3(1.0, 0.0, 0.0))
+            custom_v = float(b_obj.get("softvolume_volume", 0.0))
+            reg_vol = custom_v if custom_v > 0.0 else props.target_volume * (bone_bboxes[bi] / total_box)
+            regs_arr[bi] = SoftVolumeRegion(bi + 1, 1, reg_vol, props.locality, b_single, 1, p_arr, len(owned))
+        coup_arr = (SoftVolumeCoupling * len(coupling_pairs))(*[SoftVolumeCoupling(a, b) for a, b in coupling_pairs])
+        keep.extend([regs_arr, coup_arr])
+        reg_ptr = regs_arr
+        reg_cnt = len(bone_objs)
+        coup_cnt = len(coupling_pairs)
+    else:
+        bones_arr = (SoftVolumeBone * len(bone_objs))(*[SoftVolumeBone(i + 1, bone_meshes[i]) for i in range(len(bone_objs))])
+        pts_arr = (SoftVolumePoint * len(pt_objs))() if pt_objs else None
+        for i, obj in enumerate(pt_objs):
+            w = obj.matrix_world.translation
+            tight = float(obj.get("softvolume_tightness", getattr(obj, "softvolume_tightness", 0.0)))
+            pts_arr[i] = SoftVolumePoint(100 + i, pt_bone_slot[i] + 1, SoftVolumeVec3(w.x, w.y, w.z), max(0.0, min(1.0, tight)), 0, SoftVolumeVec3(1.0, 0.0, 0.0))
+        single_reg = SoftVolumeRegion(1, 0, props.target_volume, props.locality, bones_arr, len(bone_objs), pts_arr, len(pt_objs))
+        keep.extend([bones_arr, pts_arr, single_reg])
+        reg_ptr = ctypes.pointer(single_reg)
+        reg_cnt = 1
+        coup_arr = None
+        coup_cnt = 0
 
     ex_arr = (SoftVolumeMesh * len(mus_objs))() if mus_objs else None
     for i, obj in enumerate(mus_objs):
@@ -234,8 +408,7 @@ def solve_scene(context, live_override=False, depsgraph=None):
         keep.extend([va, fa])
         ex_arr[i] = am
 
-    reg = SoftVolumeRegion(1, 0, props.target_volume, props.locality, bones_arr, len(bone_objs), pts_arr, len(pt_objs))
-    pose = SoftVolumePose(ctypes.pointer(reg), 1, None, 0, ex_arr, len(mus_objs))
+    pose = SoftVolumePose(reg_ptr, reg_cnt, coup_arr, coup_cnt, ex_arr, len(mus_objs))
 
     cfg = api.defaults()
     cfg.cell = props.cell_size
@@ -252,11 +425,18 @@ def solve_scene(context, live_override=False, depsgraph=None):
         msg = api.error(sol)
         raise RuntimeError(f"softvolume solve failed ({rc}): {msg.decode('utf-8', 'ignore') if msg else 'unknown'}")
 
-    col = context.scene.collection
-    write_blender_mesh("SOFTVOLUME_Flesh", fr.flesh, col)
-    if sq != SOFTVOLUME_NO_SKIN:
-        write_blender_mesh("SOFTVOLUME_Skin", fr.skin, col)
-    props.last_status = f"vol={fr.volume:.4f}/{fr.target_volume:.4f} fv={fr.flesh.mesh.vertex_count} sv={fr.skin.mesh.vertex_count}"
+    col = scene.collection
+    flesh_obj = write_blender_mesh("SoftVolume_Flesh", fr.flesh, col)
+    skin_obj = write_blender_mesh("SoftVolume_Skin", fr.skin, col) if sq != SOFTVOLUME_NO_SKIN else None
+    if props.auto_materials:
+        apply_layer_material(flesh_obj, "SoftVolume_Mat_Flesh", (0.94, 0.50, 0.36, 0.50), wire=False)
+        if skin_obj is not None:
+            apply_layer_material(skin_obj, "SoftVolume_Mat_Skin", (0.90, 0.80, 0.72, 0.26), wire=props.skin_wireframe)
+    elif skin_obj is not None:
+        skin_obj.show_wire = props.skin_wireframe
+
+    dt_ms = (time.perf_counter() - t0) * 1000.0
+    props.last_status = f"vol={fr.volume:.4f}/{fr.target_volume:.4f} | {dt_ms:.1f}ms | fv={fr.flesh.mesh.vertex_count} sv={fr.skin.mesh.vertex_count}"
     return fr
 
 
@@ -264,61 +444,199 @@ try:
     import bpy
     from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
+    def _on_point_tightness_changed(self, context):
+        val = max(0.0, min(1.0, float(self.softvolume_tightness)))
+        if abs(float(self.get("softvolume_tightness", -1.0)) - val) > 1e-7:
+            self["softvolume_tightness"] = val
+        scn = context.scene if context is not None else None
+        if scn is not None and hasattr(scn, "softvolume_props") and scn.softvolume_props.live_update:
+            if _api is not None and _solver:
+                _api.reset(_solver)
+            try:
+                solve_scene(scn, live_override=False)
+            except Exception as exc:
+                scn.softvolume_props.last_status = str(exc)
+
+    def _on_skin_wire_changed(self, context):
+        obj = bpy.data.objects.get("SoftVolume_Skin")
+        if obj is not None:
+            obj.show_wire = bool(self.skin_wireframe)
+
     class SOFTVOLUME_Props(bpy.types.PropertyGroup):
         dll_path: StringProperty(name="softvolume.dll", subtype="FILE_PATH", default=default_dll_path())
         target_volume: FloatProperty(name="Target Volume", default=0.085, min=0.0001, soft_max=5.0)
-        cell_size: FloatProperty(name="Cell Size", default=0.065, min=0.005, soft_max=0.5)
-        skin_cell_size: FloatProperty(name="Skin Cell", default=0.06, min=0.005, soft_max=0.5)
+        cell_size: FloatProperty(name="Cell Size", default=0.055, min=0.005, soft_max=0.5)
+        skin_cell_size: FloatProperty(name="Skin Cell", default=0.05, min=0.005, soft_max=0.5)
         locality: FloatProperty(name="Locality", default=0.0, min=0.0, soft_max=1.0)
         iterations: IntProperty(name="Iterations", default=24, min=1, max=128)
         flesh_quality: EnumProperty(name="Flesh", items=[("0", "Full", ""), ("2", "Adaptive", ""), ("1", "Preview", ""), ("3", "Live", "")], default="0")
         skin_quality: EnumProperty(name="Skin", items=[("0", "Checked", ""), ("1", "Visual", ""), ("2", "None", "")], default="0")
+        new_point_tightness: FloatProperty(name="New Tightness", default=0.7, min=0.0, max=1.0)
+        surround_count: IntProperty(name="Count", default=24, min=4, max=256)
+        surround_offset: FloatProperty(name="Surface Offset", default=0.012, min=0.0, soft_max=0.25)
+        auto_materials: BoolProperty(name="Translucent Layer Materials", default=True)
+        skin_wireframe: BoolProperty(name="Skin Wireframe Overlay", default=True, update=_on_skin_wire_changed)
         live_update: BoolProperty(name="Live Update", default=False)
         last_status: StringProperty(name="Status", default="idle")
+
+    class SOFTVOLUME_OT_tag_role(bpy.types.Operator):
+        bl_idname = "softvolume.tag_role"
+        bl_label = "Set SoftVolume Role"
+        bl_options = {"REGISTER", "UNDO"}
+        role: StringProperty(default="bone")
+        def execute(self, context):
+            objs = [o for o in context.selected_objects]
+            if not objs and context.active_object is not None:
+                objs = [context.active_object]
+            if not objs:
+                self.report({"WARNING"}, "Select at least one object first")
+                return {"CANCELLED"}
+            tagged = 0
+            for o in objs:
+                if self.role == "none":
+                    for k in ("softvolume_role", "softvolume_tightness", "softvolume_coupled_to", "softvolume_auto"):
+                        if k in o:
+                            del o[k]
+                    tagged += 1
+                elif self.role in ("bone", "muscle"):
+                    if o.type != "MESH":
+                        continue
+                    o["softvolume_role"] = self.role
+                    if context.scene.softvolume_props.auto_materials:
+                        if self.role == "bone":
+                            apply_layer_material(o, "SoftVolume_Mat_Bone", (0.92, 0.89, 0.80, 1.0))
+                        else:
+                            apply_layer_material(o, "SoftVolume_Mat_Muscle", (0.78, 0.18, 0.18, 0.88))
+                    tagged += 1
+            if _api is not None and _solver:
+                _api.reset(_solver)
+            context.scene.softvolume_props.last_status = f"tagged {tagged} object(s) as {self.role}"
+            return {"FINISHED"}
+
+    class SOFTVOLUME_OT_add_point(bpy.types.Operator):
+        bl_idname = "softvolume.add_point"
+        bl_label = "Add Flesh Point at Cursor"
+        bl_options = {"REGISTER", "UNDO"}
+        def execute(self, context):
+            scn = context.scene
+            p = scn.softvolume_props
+            cur = scn.cursor.location.copy()
+            owner = context.active_object if (context.active_object is not None and context.active_object.get("softvolume_role") == "bone") else nearest_bone_object(scn, cur)
+            col = get_points_collection(scn)
+            idx = sum(1 for o in scn.objects if o.get("softvolume_role") == "point") + 1
+            emp = bpy.data.objects.new(f"SV_Point_{idx:02d}", None)
+            emp.empty_display_type = "SPHERE"
+            emp.empty_display_size = 0.022
+            emp.location = cur
+            col.objects.link(emp)
+            emp["softvolume_role"] = "point"
+            emp["softvolume_tightness"] = float(p.new_point_tightness)
+            emp.softvolume_tightness = float(p.new_point_tightness)
+            if owner is not None:
+                parent_keep_world(emp, owner)
+            for o in context.selected_objects:
+                o.select_set(False)
+            emp.select_set(True)
+            context.view_layer.objects.active = emp
+            if _api is not None and _solver:
+                _api.reset(_solver)
+            p.last_status = f"added {emp.name} (tightness={p.new_point_tightness:.2f})"
+            return {"FINISHED"}
+
+    class SOFTVOLUME_OT_auto_surround(bpy.types.Operator):
+        bl_idname = "softvolume.auto_surround"
+        bl_label = "Auto Surround Bone (0 Tightness)"
+        bl_options = {"REGISTER", "UNDO"}
+        def execute(self, context):
+            scn = context.scene
+            p = scn.softvolume_props
+            bones = [o for o in context.selected_objects if o.type == "MESH" and o.get("softvolume_role") == "bone"]
+            if not bones and context.active_object is not None and context.active_object.type == "MESH":
+                if context.active_object.get("softvolume_role") != "bone":
+                    context.active_object["softvolume_role"] = "bone"
+                bones = [context.active_object]
+            if not bones:
+                bones = [o for o in scn.objects if o.type == "MESH" and o.get("softvolume_role") == "bone"]
+            if not bones:
+                self.report({"ERROR"}, "Select a Bone mesh first")
+                return {"CANCELLED"}
+            deps = context.evaluated_depsgraph_get()
+            col = get_points_collection(scn)
+            per_bone = max(4, p.surround_count // len(bones))
+            added = 0
+            base_idx = sum(1 for o in scn.objects if o.get("softvolume_role") == "point") + 1
+            for b_obj in bones:
+                pts = sample_bone_surface_points(b_obj, deps, per_bone, p.surround_offset)
+                for wp in pts:
+                    emp = bpy.data.objects.new(f"SV_AutoPt_{base_idx + added:02d}", None)
+                    emp.empty_display_type = "SPHERE"
+                    emp.empty_display_size = 0.016
+                    emp.location = wp
+                    col.objects.link(emp)
+                    emp["softvolume_role"] = "point"
+                    emp["softvolume_tightness"] = 0.0
+                    emp["softvolume_auto"] = 1
+                    emp.softvolume_tightness = 0.0
+                    parent_keep_world(emp, b_obj)
+                    added += 1
+            if _api is not None and _solver:
+                _api.reset(_solver)
+            p.last_status = f"spawned {added} zero tightness points around {len(bones)} bone(s)"
+            return {"FINISHED"}
+
+    class SOFTVOLUME_OT_clear_zero(bpy.types.Operator):
+        bl_idname = "softvolume.clear_zero_points"
+        bl_label = "Clear Unused 0 Tightness Points"
+        bl_options = {"REGISTER", "UNDO"}
+        def execute(self, context):
+            scn = context.scene
+            kill = [o for o in scn.objects if o.get("softvolume_role") == "point" and float(o.get("softvolume_tightness", 0.0)) <= 1e-6 and not o.get("softvolume_coupled_to", "")]
+            n = len(kill)
+            for o in kill:
+                bpy.data.objects.remove(o, do_unlink=True)
+            if _api is not None and _solver:
+                _api.reset(_solver)
+            scn.softvolume_props.last_status = f"removed {n} zero tightness point(s)"
+            return {"FINISHED"}
+
+    class SOFTVOLUME_OT_couple_points(bpy.types.Operator):
+        bl_idname = "softvolume.couple_points"
+        bl_label = "Couple 2 Selected Points"
+        bl_options = {"REGISTER", "UNDO"}
+        clear: BoolProperty(default=False)
+        def execute(self, context):
+            pts = [o for o in context.selected_objects if o.get("softvolume_role") == "point"]
+            if self.clear:
+                for o in pts:
+                    partner = o.get("softvolume_coupled_to", "")
+                    if partner and partner in bpy.data.objects and "softvolume_coupled_to" in bpy.data.objects[partner]:
+                        del bpy.data.objects[partner]["softvolume_coupled_to"]
+                    if "softvolume_coupled_to" in o:
+                        del o["softvolume_coupled_to"]
+                if _api is not None and _solver:
+                    _api.reset(_solver)
+                context.scene.softvolume_props.last_status = "uncoupled selected point(s)"
+                return {"FINISHED"}
+            if len(pts) != 2:
+                self.report({"WARNING"}, "Select exactly 2 Flesh Points (one on each bone) to couple across a joint")
+                return {"CANCELLED"}
+            pts[0]["softvolume_coupled_to"] = pts[1].name
+            pts[1]["softvolume_coupled_to"] = pts[0].name
+            if _api is not None and _solver:
+                _api.reset(_solver)
+            context.scene.softvolume_props.last_status = f"coupled {pts[0].name} <-> {pts[1].name}"
+            return {"FINISHED"}
 
     class SOFTVOLUME_OT_solve(bpy.types.Operator):
         bl_idname = "softvolume.solve_once"
         bl_label = "Solve Flesh & Skin"
         def execute(self, context):
             try:
-                solve_scene(context, live_override=False)
+                solve_scene(context.scene, live_override=False)
                 return {"FINISHED"}
             except Exception as exc:
                 self.report({"ERROR"}, str(exc))
                 return {"CANCELLED"}
-
-    class SOFTVOLUME_OT_make_demo(bpy.types.Operator):
-        bl_idname = "softvolume.make_demo"
-        bl_label = "Create Test Rig"
-        def execute(self, context):
-            col = context.scene.collection
-            #spawn a simple stretched icosphere bone, 3 flesh control empties, and a muscle solid
-            bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.08, location=(0.0, 0.0, 0.0))
-            bone = context.active_object
-            bone.name = "SOFTVOLUME_Bone_01"
-            bone.scale = (3.8, 1.0, 1.0)
-            bpy.ops.object.transform_apply(scale=True)
-            bone["softvolume_role"] = "bone"
-
-            bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.075, location=(0.02, 0.14, 0.03))
-            mus = context.active_object
-            mus.name = "SOFTVOLUME_Muscle_01"
-            mus.scale = (2.1, 1.0, 1.0)
-            bpy.ops.object.transform_apply(scale=True)
-            mus["softvolume_role"] = "muscle"
-
-            pts = [(-0.12, 0.21, 0.0, 0.7), (0.04, 0.25, 0.03, 0.85), (0.16, 0.19, -0.02, 0.7)]
-            for idx, (x, y, z, tight) in enumerate(pts):
-                emp = bpy.data.objects.new(f"SOFTVOLUME_Point_{idx + 1:02d}", None)
-                emp.empty_display_type = "SPHERE"
-                emp.empty_display_size = 0.025
-                emp.location = (x, y, z)
-                emp["softvolume_role"] = "point"
-                emp["softvolume_tightness"] = tight
-                col.objects.link(emp)
-
-            context.scene.softvolume_props.last_status = "created test rig"
-            return {"FINISHED"}
 
     class SOFTVOLUME_OT_reset(bpy.types.Operator):
         bl_idname = "softvolume.reset_solver"
@@ -337,7 +655,49 @@ try:
         bl_category = "SoftVolume"
         def draw(self, context):
             p = context.scene.softvolume_props
-            col = self.layout.column(align=True)
+            layout = self.layout
+
+            #1. Object tagging and active point inspector
+            box = layout.box()
+            act = context.active_object
+            role = act.get("softvolume_role", "none") if act is not None else "none"
+            box.label(text=f"Selected: {act.name if act else 'None'} ({role})", icon="OBJECT_DATA")
+            row = box.row(align=True)
+            op = row.operator("softvolume.tag_role", text="Set Bone", icon="BONE_DATA")
+            op.role = "bone"
+            op = row.operator("softvolume.tag_role", text="Set Muscle", icon="META_ELLIPSOID")
+            op.role = "muscle"
+            op = row.operator("softvolume.tag_role", text="Clear", icon="X")
+            op.role = "none"
+            if act is not None and role == "point":
+                box.prop(act, "softvolume_tightness", text="Point Tightness", slider=True)
+                if act.parent is not None:
+                    box.label(text=f"Attached Bone: {act.parent.name}", icon="CONSTRAINT_BONE")
+                partner = act.get("softvolume_coupled_to", "")
+                if partner:
+                    box.label(text=f"Coupled To: {partner}", icon="LINKED")
+
+            #2. Flesh point placement and auto surround
+            pbox = layout.box()
+            pbox.label(text="Flesh Points", icon="EMPTY_SINGLE_ARROW")
+            row = pbox.row(align=True)
+            row.operator("softvolume.add_point", text="Add Point at Cursor", icon="ADD")
+            row.prop(p, "new_point_tightness", text="Tight", slider=True)
+            srow = pbox.row(align=True)
+            srow.prop(p, "surround_count")
+            srow.prop(p, "surround_offset", text="Offset")
+            pbox.operator("softvolume.auto_surround", icon="SHADING_WIRE")
+            crow = pbox.row(align=True)
+            op = crow.operator("softvolume.couple_points", text="Couple 2 Points", icon="LINKED")
+            op.clear = False
+            op = crow.operator("softvolume.couple_points", text="Uncouple", icon="UNLINKED")
+            op.clear = True
+            pbox.operator("softvolume.clear_zero_points", icon="TRASH")
+
+            #3. Solver settings and execution
+            sbox = layout.box()
+            sbox.label(text="Solver & Layers", icon="MOD_PHYSICS")
+            col = sbox.column(align=True)
             col.prop(p, "dll_path")
             col.separator()
             col.prop(p, "target_volume")
@@ -347,28 +707,29 @@ try:
             col.prop(p, "iterations")
             col.prop(p, "flesh_quality")
             col.prop(p, "skin_quality")
+            col.prop(p, "auto_materials")
+            col.prop(p, "skin_wireframe")
             col.prop(p, "live_update")
             col.separator()
-            col.operator("softvolume.make_demo", icon="MESH_ICOSPHERE")
             col.operator("softvolume.solve_once", icon="PLAY")
             col.operator("softvolume.reset_solver", icon="FILE_REFRESH")
-            col.label(text=p.last_status)
+            sbox.label(text=p.last_status)
 
-    _CLASSES = [SOFTVOLUME_Props, SOFTVOLUME_OT_make_demo, SOFTVOLUME_OT_solve, SOFTVOLUME_OT_reset, SOFTVOLUME_PT_panel]
+    _CLASSES = [SOFTVOLUME_Props, SOFTVOLUME_OT_tag_role, SOFTVOLUME_OT_add_point, SOFTVOLUME_OT_auto_surround, SOFTVOLUME_OT_clear_zero, SOFTVOLUME_OT_couple_points, SOFTVOLUME_OT_solve, SOFTVOLUME_OT_reset, SOFTVOLUME_PT_panel]
     _busy = False
 
     def on_live_tick(scene, depsgraph=None):
         global _busy
         if _busy or not hasattr(scene, "softvolume_props") or not scene.softvolume_props.live_update:
             return
-        #ignore depsgraph pings triggered by our own SOFTVOLUME_Flesh / SOFTVOLUME_Skin writes
+        #ignore depsgraph pings triggered by our own SoftVolume_Flesh / SoftVolume_Skin writes
         if depsgraph is not None:
-            touched = any(isinstance(u.id, bpy.types.Object) and u.id.get("softvolume_role") in ("bone", "point", "muscle") for u in depsgraph.updates)
+            touched = any(isinstance(u.id, bpy.types.Object) and (u.id.get("softvolume_role") in ("bone", "point", "muscle") or u.id.type == "ARMATURE") for u in depsgraph.updates)
             if not touched:
                 return
         _busy = True
         try:
-            solve_scene(bpy.context, live_override=True, depsgraph=depsgraph)
+            solve_scene(scene, live_override=True, depsgraph=depsgraph)
         except Exception as exc:
             scene.softvolume_props.last_status = str(exc)
         finally:
@@ -378,6 +739,7 @@ try:
         for cls in _CLASSES:
             bpy.utils.register_class(cls)
         bpy.types.Scene.softvolume_props = bpy.props.PointerProperty(type=SOFTVOLUME_Props)
+        bpy.types.Object.softvolume_tightness = FloatProperty(name="Point Tightness", default=0.0, min=0.0, max=1.0, update=_on_point_tightness_changed)
         bpy.app.handlers.frame_change_post.append(on_live_tick)
         bpy.app.handlers.depsgraph_update_post.append(on_live_tick)
 
@@ -387,6 +749,8 @@ try:
         if on_live_tick in bpy.app.handlers.depsgraph_update_post:
             bpy.app.handlers.depsgraph_update_post.remove(on_live_tick)
         destroy_solver()
+        if hasattr(bpy.types.Object, "softvolume_tightness"):
+            del bpy.types.Object.softvolume_tightness
         del bpy.types.Scene.softvolume_props
         for cls in reversed(_CLASSES):
             bpy.utils.unregister_class(cls)
