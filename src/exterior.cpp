@@ -751,11 +751,17 @@ SkinResult wrapSkin(const SkinRequest &req) {
 
     std::unordered_set<Id> regionIds;
     for (const auto &rr : req.flesh) regionIds.insert(rr.id);
-    for (const auto &ex : req.extraSolids) {
+    std::vector<unsigned char> invalidExtra(req.extraSolids.size(), 0);
+    detail::parallelFor(static_cast<int>(req.extraSolids.size()), [&](int i) {
+        const auto &ex = req.extraSolids[i];
+        if (!ex.mesh.faces.empty()) invalidExtra[i] = !detail::checkMesh(ex.mesh).ok;
+    });
+    for (size_t i = 0; i < req.extraSolids.size(); ++i) {
+        const auto &ex = req.extraSolids[i];
         if (ex.ownerRegion != 0 && !regionIds.count(ex.ownerRegion)) {
             out.diagnostics.push_back({"bad_solid_owner", "extra solid references unknown owner region id", ex.ownerRegion, ex.id, true});
         }
-        if (!ex.mesh.faces.empty() && !detail::checkMesh(ex.mesh).ok) {
+        if (invalidExtra[i]) {
             out.diagnostics.push_back({"invalid_extra_solid", "extra solid mesh is not a valid closed solid", ex.ownerRegion, ex.id, true});
         }
     }
