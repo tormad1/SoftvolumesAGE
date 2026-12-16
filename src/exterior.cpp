@@ -615,8 +615,11 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
 SkinResult visualSkin(const SkinRequest &req) {
     SkinResult out;
     std::vector<Mesh> obstacles;
-    for (const auto &bn : req.bones) {
-        Mesh sol = detail::solidSupport(bn);
+    std::vector<Mesh> boneSolids(req.bones.size());
+    detail::parallelFor(static_cast<int>(req.bones.size()), [&](int i) {
+        boneSolids[i] = detail::solidSupport(req.bones[i]);
+    });
+    for (auto &sol : boneSolids) {
         if (!sol.faces.empty()) obstacles.push_back(std::move(sol));
     }
     for (const auto &ex : req.extraSolids) {
