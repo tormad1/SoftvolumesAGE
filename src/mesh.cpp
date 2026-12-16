@@ -269,7 +269,7 @@ bool SurfaceIndex::sameTopology(const Mesh &m) const {
 //https://en.wikipedia.org/wiki/Bounding_volume_hierarchy
 bool SurfaceIndex::refit(const Mesh &m) {
     if (!sameTopology(m)) return false;
-    auto d = std::make_shared<Data>(*impl);
+    auto d = impl.use_count() == 1 ? impl : std::make_shared<Data>(*impl);
     d->copy.vertices = m.vertices;
     d->copy.normals = m.normals;
     d->src = &d->copy;
