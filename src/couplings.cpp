@@ -46,7 +46,31 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
         int ptIdx = -1;
     };
     std::unordered_map<Id, PtRef> ptMap;
-    std::vector<std::unique_ptr<detail::GuideSurface>> guideSurfaces(nReg);
+    struct GuideCache {
+        std::vector<Id> regionIds;
+        std::vector<std::unique_ptr<detail::GuideSurface>> surfaces;
+    };
+    static thread_local GuideCache guideCache;
+    if (guideCache.regionIds.size() != static_cast<size_t>(nReg)) {
+        guideCache.regionIds.assign(nReg, 0);
+        guideCache.surfaces.clear();
+        guideCache.surfaces.resize(nReg);
+    }
+    std::vector<unsigned char> guideSynced(nReg, 0);
+    auto guideFor = [&](int ri) -> detail::GuideSurface & {
+        const Region &reg = req.regions[ri];
+        if (guideCache.regionIds[ri] != reg.id) {
+            guideCache.regionIds[ri] = reg.id;
+            guideCache.surfaces[ri].reset();
+        }
+        auto &surface = guideCache.surfaces[ri];
+        if (!surface) surface = std::make_unique<detail::GuideSurface>(reg);
+        else if (!guideSynced[ri]) {
+            if (!surface->sync(reg)) surface = std::make_unique<detail::GuideSurface>(reg);
+        }
+        guideSynced[ri] = 1;
+        return *surface;
+    };
     for (int ri = 0; ri < nReg; ++ri) {
         for (int pi = 0; pi < static_cast<int>(req.regions[ri].points.size()); ++pi) {
             ptMap[req.regions[ri].points[pi].id] = {ri, pi};
@@ -154,10 +178,7 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
             if (members.size() >= 2) {
                 for (int idx : members) {
                     int ownerReg = ptMap[allPts[idx].id].regIdx;
-                    if (!guideSurfaces[ownerReg]) {
-                        guideSurfaces[ownerReg] = std::make_unique<detail::GuideSurface>(req.regions[ownerReg]);
-                    }
-                    Vec3 anch = guideSurfaces[ownerReg]->closest(allPts[idx].position);
+                    Vec3 anch = guideFor(ownerReg).closest(allPts[idx].position);
                     grp.seams.emplace_back(anch, avg);
                 }
             }
