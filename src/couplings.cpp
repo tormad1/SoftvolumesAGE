@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <numeric>
 #include <unordered_map>
 
@@ -45,6 +46,7 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
         int ptIdx = -1;
     };
     std::unordered_map<Id, PtRef> ptMap;
+    std::vector<std::unique_ptr<detail::GuideSurface>> guideSurfaces(nReg);
     for (int ri = 0; ri < nReg; ++ri) {
         for (int pi = 0; pi < static_cast<int>(req.regions[ri].points.size()); ++pi) {
             ptMap[req.regions[ri].points[pi].id] = {ri, pi};
@@ -152,8 +154,10 @@ CouplingLayout resolveCouplings(const ReconstructionRequest &req) {
             if (members.size() >= 2) {
                 for (int idx : members) {
                     int ownerReg = ptMap[allPts[idx].id].regIdx;
-                    detail::GuideSurface rGs(req.regions[ownerReg]);
-                    Vec3 anch = rGs.closest(allPts[idx].position);
+                    if (!guideSurfaces[ownerReg]) {
+                        guideSurfaces[ownerReg] = std::make_unique<detail::GuideSurface>(req.regions[ownerReg]);
+                    }
+                    Vec3 anch = guideSurfaces[ownerReg]->closest(allPts[idx].position);
                     grp.seams.emplace_back(anch, avg);
                 }
             }
