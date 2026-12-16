@@ -641,9 +641,11 @@ SkinResult visualSkin(const SkinRequest &req) {
             gSkinWs.rays.fill(lifted);
             detail::SurfaceIndex skinBvh;
             if (!detail::verifiedPose(lifted, skinBvh)) skinBvh = detail::SurfaceIndex(lifted);
-            std::vector<double> extra(lifted.vertices.size(), 0.0);
+            std::vector<std::vector<double>> byObstacle(obstacles.size(), std::vector<double>(lifted.vertices.size(), 0.0));
 
-            for (const auto &obs : obstacles) {
+            detail::parallelFor(static_cast<int>(obstacles.size()), [&](int oi) {
+                const auto &obs = obstacles[oi];
+                auto &extra = byObstacle[oi];
                 ObstacleGroups og;
                 og.build(obs);
                 auto pts = og.exposed(obs, gSkinWs.rays, skinBvh, req.clearance);
@@ -658,11 +660,13 @@ SkinResult visualSkin(const SkinRequest &req) {
                         extra[f[k]] = std::max(extra[f[k]], protrude * (w / wSum));
                     }
                 }
-            }
+            });
             bool moved = false;
             for (size_t i = 0; i < lifted.vertices.size(); ++i) {
-                if (extra[i] > 0.0) {
-                    lifted.vertices[i] += extra[i] * lifted.normals[i];
+                double extra = 0.0;
+                for (const auto &part : byObstacle) extra = std::max(extra, part[i]);
+                if (extra > 0.0) {
+                    lifted.vertices[i] += extra * lifted.normals[i];
                     moved = true;
                 }
             }
