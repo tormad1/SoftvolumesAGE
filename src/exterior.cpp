@@ -220,36 +220,6 @@ void spreadLift(const Mesh &m, std::vector<double> &lift, int passes) {
     }
 }
 
-//project protruding obstacle vertices onto the skin triangles they pierce and lift the 3 triangle corners
-void liftContact(Mesh &skin, const std::vector<Mesh> &obstacles, double clearance) {
-    if (skin.faces.empty() || obstacles.empty()) return;
-    detail::SurfaceIndex skinBvh;
-    if (!detail::verifiedPose(skin, skinBvh)) skinBvh = detail::SurfaceIndex(skin);
-    std::vector<double> extra(skin.vertices.size(), 0.0);
-
-    for (const auto &obs : obstacles) {
-        for (const auto &ov : obs.vertices) {
-            detail::ContactHit hit = skinBvh.queryContact(ov);
-            double protrude = hit.signedDist + clearance;
-            if (protrude <= 0.0 || hit.face < 0) continue;
-
-            const Face &f = skin.faces[hit.face];
-            //distribute lift across the 3 corners by clipped barycentric weight
-            double wSum = std::max(hit.bary.squaredNorm(), 1e-6);
-            for (int k = 0; k < 3; ++k) {
-                double w = std::clamp(hit.bary[k], 0.0, 1.0);
-                double need = protrude * (w / wSum);
-                extra[f[k]] = std::max(extra[f[k]], need);
-            }
-        }
-    }
-
-    for (size_t i = 0; i < skin.vertices.size(); ++i) {
-        if (extra[i] > 0.0) skin.vertices[i] += extra[i] * skin.normals[i];
-    }
-    detail::computeNormals(skin);
-}
-
 //broad phase filter skipping obstacles whose padded bounding boxes do not even touch the base skin
 struct LiftContacts {
     std::vector<Box> obsBoxes;
@@ -491,6 +461,42 @@ struct ObstacleGroups {
     }
 };
 
+//lift only obstacle samples that can be near or outside the current skin
+void liftContactGrouped(Mesh &skin, const std::vector<Mesh> &obstacles, double clearance) {
+    if (skin.faces.empty() || obstacles.empty()) return;
+    detail::SurfaceIndex skinBvh;
+    if (!detail::verifiedPose(skin, skinBvh)) skinBvh = detail::SurfaceIndex(skin);
+    std::vector<double> extra(skin.vertices.size(), 0.0);
+
+    for (const auto &obs : obstacles) {
+        ObstacleGroups groups;
+        groups.build(obs);
+        for (const auto &block : groups.blocks) {
+            double centerDist = skinBvh.signedDistance(block.center);
+            if (centerDist < -(block.rad + clearance)) continue;
+            for (int i = block.start; i < block.end; ++i) {
+                const Vec3 &ov = obs.vertices[groups.order[i]];
+                detail::ContactHit hit = skinBvh.queryContact(ov);
+                double protrude = hit.signedDist + clearance;
+                if (protrude <= 0.0 || hit.face < 0) continue;
+
+                const Face &f = skin.faces[hit.face];
+                double wSum = std::max(hit.bary.squaredNorm(), 1e-6);
+                for (int k = 0; k < 3; ++k) {
+                    double w = std::clamp(hit.bary[k], 0.0, 1.0);
+                    double need = protrude * (w / wSum);
+                    extra[f[k]] = std::max(extra[f[k]], need);
+                }
+            }
+        }
+    }
+
+    for (size_t i = 0; i < skin.vertices.size(); ++i) {
+        if (extra[i] > 0.0) skin.vertices[i] += extra[i] * skin.normals[i];
+    }
+    detail::computeNormals(skin);
+}
+
 struct SkinWorkspace {
     LiftContacts broad;
     SkinRays rays;
@@ -596,7 +602,7 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
 
     for (size_t i = 0; i < skin.vertices.size(); ++i) skin.vertices[i] += ws.lift[i] * skin.normals[i];
     detail::computeNormals(skin);
-    liftContact(skin, activeMeshes, clearance);
+    liftContactGrouped(skin, activeMeshes, clearance);
     ws.remember(baseFlesh);
     return skin;
 }
