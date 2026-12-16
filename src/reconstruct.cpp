@@ -191,11 +191,11 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
     ConstraintResiduals cr;
     std::vector<Diagnostic> lastDiags;
     FitWork work;
-    auto runPasses = [&](const Mesh &curSeed, bool softenPins, double cs) {
+    auto runPasses = [&](const Mesh &curSeed, bool softenPins, double cs, StressReference stressRef) {
         for (int pass = 0; pass < 4; ++pass) {
             work.passes++;
             lastDiags.clear();
-            m = detail::solveVolumeShell(reg, curSeed, reg.targetVolume, cfg.maxIterations, supportPts, softenPins, cs * 1.5, cfg.volume, cfg.stressReference);
+            m = detail::solveVolumeShell(reg, curSeed, reg.targetVolume, cfg.maxIterations, supportPts, softenPins, cs * 1.5, cfg.volume, stressRef);
             cr = measureRegion(reg, m, lastDiags);
             if (cr.maxBoneExposure <= 1e-3) break;
 
@@ -225,28 +225,44 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         }
     };
 
-    runPasses(seed, false, cfg.cellSize);
+    runPasses(seed, false, cfg.cellSize, cfg.stressReference);
 
     //if 2 hard pins sat too close and folded the mesh or missed, retry with nearby pins softened
     if ((!cr.meshValid || cr.maxPinError > 1e-2) && detail::hasClosePins(reg, cfg.cellSize * 1.5)) {
         work.retries++;
         work.lastRetry = FitRetry::ClosePins;
-        runPasses(seed, true, cfg.cellSize);
+        runPasses(seed, true, cfg.cellSize, cfg.stressReference);
     }
 
+    Mesh fineSeed;
     //if mesh still folds or pins miss, try half cell size grid once within grid memory budget
     if (!cr.meshValid || cr.maxPinError > 1e-2 || cr.maxOutsidePoint > 1e-2) {
         double fineCs = 0.5 * cfg.cellSize;
         try {
-            Mesh fineSeed = seedFromGrid(reg, fineCs, seams);
+            fineSeed = seedFromGrid(reg, fineCs, seams);
             if (!fineSeed.faces.empty()) {
                 work.retries++;
                 work.lastRetry = FitRetry::FinerGrid;
                 supportPts.clear();
-                runPasses(fineSeed, false, fineCs);
+                runPasses(fineSeed, false, fineCs, cfg.stressReference);
             }
         } catch (const std::length_error &) {
             lastDiags.push_back({"grid_budget_retry", "finer grid retry skipped because it exceeded memory budget", reg.id, 0, false});
+        }
+    }
+
+    //retry a folded fit without pulling the shell away from its rest shape
+    if (!cr.meshValid && cfg.stressReference == StressReference::Surface && !fineSeed.faces.empty()) {
+        auto failedMesh = std::move(m);
+        auto failedDiags = std::move(lastDiags);
+        auto failedResiduals = cr;
+        supportPts.clear();
+        work.retries++;
+        runPasses(fineSeed, false, 0.5 * cfg.cellSize, StressReference::Displacement);
+        if (!cr.meshValid || cr.maxBoneExposure > 1e-3 || cr.maxPinError > 1e-2 || cr.maxOutsidePoint > 1e-2 || cr.volumeError > 0.02) {
+            m = std::move(failedMesh);
+            lastDiags = std::move(failedDiags);
+            cr = failedResiduals;
         }
     }
 

@@ -2,8 +2,10 @@
 #include <softvolume/softvolume.hpp>
 #include <softvolume/animation.hpp>
 
+#include <cmath>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -56,6 +58,9 @@ namespace {
 template<class T> std::span<const T> items(const T *ptr, uint32_t count, const char *name) {
     if (count == 0) return {};
     if (!ptr) throw std::invalid_argument(std::string("null pointer for non empty ") + name);
+    if (count > static_cast<uint32_t>(std::numeric_limits<int>::max()) || count > std::numeric_limits<std::ptrdiff_t>::max() / sizeof(T)) {
+        throw std::invalid_argument(std::string("too many entries in ") + name);
+    }
     return {ptr, count};
 }
 
@@ -66,7 +71,12 @@ softvolume::Mesh readMesh(const SoftVolumeMesh &in) {
     m.vertices.reserve(vs.size());
     m.faces.reserve(fs.size());
     for (const auto &v : vs) m.vertices.emplace_back(v.x, v.y, v.z);
-    for (const auto &f : fs) m.faces.emplace_back(f.a, f.b, f.c);
+    for (const auto &f : fs) {
+        if (static_cast<uint32_t>(f.a) >= in.vertex_count || static_cast<uint32_t>(f.b) >= in.vertex_count || static_cast<uint32_t>(f.c) >= in.vertex_count) {
+            throw std::invalid_argument("face index out of range");
+        }
+        m.faces.emplace_back(f.a, f.b, f.c);
+    }
     return m;
 }
 
@@ -97,9 +107,9 @@ SoftVolumeSolver *SOFTVOLUME_CALL apiCreate(const int32_t *independent_ids, uint
     try {
         auto idSpan = items(independent_ids, count, "independent_ids");
         std::vector<softvolume::Id> ids(idSpan.begin(), idSpan.end());
-        auto *s = new SoftVolumeSolver();
+        auto s = std::make_unique<SoftVolumeSolver>();
         s->solver = std::make_unique<softvolume::PoseSolver>(std::move(ids));
-        return s;
+        return s.release();
     } catch (...) {
         return nullptr;
     }
@@ -122,13 +132,20 @@ const char *SOFTVOLUME_CALL apiError(const SoftVolumeSolver *solver) {
 }
 
 int32_t SOFTVOLUME_CALL apiSolve(SoftVolumeSolver *solver, const SoftVolumePose *pose, const SoftVolumeSettings *settings, uint32_t flesh_quality, uint32_t skin_quality, SoftVolumeFrame *output) {
-    if (!solver || !pose || !output) return SOFTVOLUME_INVALID;
-    std::memset(output, 0, sizeof(SoftVolumeFrame));
+    if (output) *output = {};
+    if (!solver) return SOFTVOLUME_INVALID;
+    if (!pose || !output) {
+        solver->lastError = "missing pose or output";
+        return SOFTVOLUME_INVALID;
+    }
     solver->lastError.clear();
     solver->fallbackReason.clear();
 
     try {
         SoftVolumeSettings cfg = settings ? *settings : apiDefaults();
+        if (!std::isfinite(cfg.cell) || (skin_quality != SOFTVOLUME_NO_SKIN && !std::isfinite(cfg.skin_cell))) {
+            throw std::invalid_argument("cell sizes must be finite");
+        }
         softvolume::ReconstructionRequest req;
         req.settings.cellSize = cfg.cell > 0.0 ? cfg.cell : 0.05;
         req.settings.maxIterations = cfg.iterations > 0 ? cfg.iterations : 32;
