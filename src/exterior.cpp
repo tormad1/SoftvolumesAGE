@@ -87,12 +87,25 @@ detail::Grid sampleGroup(const std::vector<Mesh> &solids, const std::vector<int>
     g.size = szD.cast<int>();
     g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
 
+    std::vector<Box> solidBoxes(bvhs.size());
+    for (int idx : grp) solidBoxes[idx] = meshBounds(solids[idx]);
+    const double cutoff = std::max(cs * 3.0, 1e-3);
+
     detail::parallelFor(g.size.z(), [&](int z) {
         for (int y = 0; y < g.size.y(); ++y) {
             for (int x = 0; x < g.size.x(); ++x) {
                 Vec3 p = g.point(x, y, z);
-                double d = 1e30;
-                for (int idx : grp) d = std::min(d, bvhs[idx].signedDistance(p) - clearance);
+                double d = cutoff;
+                for (int idx : grp) {
+                    const Box &sb = solidBoxes[idx];
+                    double dx = std::max({sb.min().x() - p.x(), 0.0, p.x() - sb.max().x()});
+                    double dy = std::max({sb.min().y() - p.y(), 0.0, p.y() - sb.max().y()});
+                    double dz = std::max({sb.min().z() - p.z(), 0.0, p.z() - sb.max().z()});
+                    //aabb exterior distance is an exact lower bound on signed distance
+                    double lb = std::sqrt(dx * dx + dy * dy + dz * dz) - clearance;
+                    if (lb >= d) continue;
+                    d = std::min(d, bvhs[idx].signedDistance(p) - clearance);
+                }
                 g.values[g.index(x, y, z)] = d;
             }
         }
