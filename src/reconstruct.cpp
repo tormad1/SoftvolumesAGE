@@ -41,7 +41,7 @@ bool useBareBone(const Region &reg, Mesh &out) {
 //build a rough bounding capsule grid around bones and points to seed surface nets
 Mesh seedFromGrid(const Region &reg, double cs, const std::vector<detail::SeamSegment> &seams = {}) {
     if (reg.bones.size() == 1 && reg.bones[0].isDot() && reg.points.empty() && !reg.bones[0].mesh.vertices.empty()) {
-        double rad = reg.targetVolume > 0.0 ? std::cbrt((3.0 * reg.targetVolume) / (4.0 * 3.141592653589793)) : std::max(cs * 2.0, 0.06);
+        double rad = reg.targetVolume > 0.0 ? std::cbrt((3.0 * reg.targetVolume) / (4.0 * 3.141592653589793)) : std::max(cs * 2.0, 1e-4);
         return detail::extractDotCentered(reg.bones[0].mesh.vertices.front(), rad, cs);
     }
 
@@ -49,7 +49,7 @@ Mesh seedFromGrid(const Region &reg, double cs, const std::vector<detail::SeamSe
     Vec3 hi(-1e30, -1e30, -1e30);
     auto grow = [&](const Vec3 &v) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); };
 
-    double rad = std::max(cs * 2.0, 0.06);
+    double rad = std::max(cs * 1.5, 1e-4);
     std::vector<detail::SurfaceIndex> boneBvhs;
     double boneVol = 0.0;
     double boneArea = 0.0;
