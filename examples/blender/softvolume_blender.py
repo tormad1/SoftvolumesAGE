@@ -258,12 +258,16 @@ def nearest_bone_object(scene, world_pos):
 
 
 def parent_keep_world(child_obj, parent_obj):
+    import bpy
     if parent_obj is None:
         return
+    #flush depsgraph so freshly set location/rotation becomes matrix_world before parenting
+    bpy.context.view_layer.update()
     mw = child_obj.matrix_world.copy()
     child_obj.parent = parent_obj
     child_obj.matrix_parent_inverse = parent_obj.matrix_world.inverted()
     child_obj.matrix_world = mw
+    bpy.context.view_layer.update()
 
 
 #farthest point sampling across evaluated bone triangles so auto surround works on any arbitrary mesh
