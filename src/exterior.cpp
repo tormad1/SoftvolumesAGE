@@ -416,9 +416,10 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
             ws.lift[i] = std::max(ws.lift[i], need);
         }
     }
-    spreadLift(skin, ws.lift, 3);
+    spreadLift(skin, ws.lift, 4);
 
     for (size_t i = 0; i < skin.vertices.size(); ++i) skin.vertices[i] += ws.lift[i] * skin.normals[i];
+    detail::relaxMesh(skin, 2, 0.2);
     detail::computeNormals(skin);
     ws.remember(baseFlesh);
     return skin;
@@ -509,16 +510,19 @@ SkinResult visualSkin(const SkinRequest &req) {
                     }
                 }
             });
+            std::vector<double> extra(lifted.vertices.size(), 0.0);
             bool moved = false;
             for (size_t i = 0; i < lifted.vertices.size(); ++i) {
-                double extra = 0.0;
-                for (const auto &part : byObstacle) extra = std::max(extra, part[i]);
-                if (extra > 0.0) {
-                    lifted.vertices[i] += extra * lifted.normals[i];
-                    moved = true;
-                }
+                for (const auto &part : byObstacle) extra[i] = std::max(extra[i], part[i]);
+                if (extra[i] > 0.0) moved = true;
             }
-            if (moved) detail::computeNormals(lifted);
+            if (moved) {
+                //smooth local obstacle contact pokes across surrounding faces before displacing normals
+                spreadLift(lifted, extra, 4);
+                for (size_t i = 0; i < lifted.vertices.size(); ++i) lifted.vertices[i] += extra[i] * lifted.normals[i];
+                detail::relaxMesh(lifted, 2, 0.2);
+                detail::computeNormals(lifted);
+            }
         }
         appendInto(out.skin, lifted);
     }
