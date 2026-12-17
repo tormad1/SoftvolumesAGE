@@ -56,6 +56,7 @@ struct PointMotion {
         sampleWeights.assign(refSamples.size(), 0.0);
         Eigen::VectorXd diagW = Eigen::VectorXd::Constant(nv, 1e-6);
 
+        double avgMass = std::max(sm.totalArea / std::max(1, nv), 1e-12);
         for (size_t i = 0; i < refSamples.size(); ++i) {
             double mult = (i < scales.size()) ? scales[i] : 1.0;
             if (mult <= 1e-6) continue;
@@ -63,7 +64,8 @@ struct PointMotion {
             if (hit.face < 0) continue;
             const Face &f = refMesh.faces[hit.face];
             int bestC = (hit.bary[0] >= hit.bary[1] && hit.bary[0] >= hit.bary[2]) ? f[0] : (hit.bary[1] >= hit.bary[2] ? f[1] : f[2]);
-            double w = std::max(sm.mass[bestC], 1e-4) * 20.0 * mult;
+            //scale weights relative to average vertex area so small meter scale meshes lock to bones just as firmly as unit spheres
+            double w = std::max(sm.mass[bestC] / avgMass, 0.25) * 20.0 * mult;
             sampleVerts[i] = bestC;
             sampleWeights[i] = w;
             diagW[bestC] += w;
