@@ -140,6 +140,21 @@ void disambiguateGrid(Grid &g, double iso) {
     const int cz = g.size.z() - 1;
     const double nudge = 1e-6 * std::max(g.cell, 1e-4);
 
+    const int nx = g.size.x();
+    const int ny = g.size.y();
+    const int nz = g.size.z();
+    //prune isolated single corner negative specks so they never spawn microscopic degenerate crumbs
+    for (int z = 1; z < nz - 1; ++z) {
+        for (int y = 1; y < ny - 1; ++y) {
+            for (int x = 1; x < nx - 1; ++x) {
+                int idx = g.index(x, y, z);
+                if (g.values[idx] >= iso) continue;
+                int negNb = (g.values[g.index(x - 1, y, z)] < iso) + (g.values[g.index(x + 1, y, z)] < iso) + (g.values[g.index(x, y - 1, z)] < iso) + (g.values[g.index(x, y + 1, z)] < iso) + (g.values[g.index(x, y, z - 1)] < iso) + (g.values[g.index(x, y, z + 1)] < iso);
+                if (negNb == 0) g.values[idx] = iso + nudge;
+            }
+        }
+    }
+
     //run multiple passes because flipping one corner can introduce a saddle in a neighbor cube
     for (int pass = 0; pass < 4; ++pass) {
         int fixes = 0;
@@ -225,7 +240,7 @@ Mesh extractSurfaceNets(const Grid &g, double iso) {
                     bool inB = cv[b] < iso;
                     if (inA == inB) continue;
                     double denom = cv[b] - cv[a];
-                    double t = std::abs(denom) > 1e-14 ? std::clamp((iso - cv[a]) / denom, 0.0, 1.0) : 0.5;
+                    double t = std::abs(denom) > 1e-14 ? std::clamp((iso - cv[a]) / denom, 2e-3, 1.0 - 2e-3) : 0.5;
                     avg += cp[a] + t * (cp[b] - cp[a]);
                     hits++;
                 }
