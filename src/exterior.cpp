@@ -87,7 +87,7 @@ detail::Grid sampleGroup(const std::vector<Mesh> &solids, const std::vector<int>
     g.size = szD.cast<int>();
     g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
 
-    for (int z = 0; z < g.size.z(); ++z) {
+    detail::parallelFor(g.size.z(), [&](int z) {
         for (int y = 0; y < g.size.y(); ++y) {
             for (int x = 0; x < g.size.x(); ++x) {
                 Vec3 p = g.point(x, y, z);
@@ -96,7 +96,7 @@ detail::Grid sampleGroup(const std::vector<Mesh> &solids, const std::vector<int>
                 g.values[g.index(x, y, z)] = d;
             }
         }
-    }
+    });
     return g;
 }
 
