@@ -476,9 +476,18 @@ try:
         scn = context.scene if context is not None else None
         if scn is not None and hasattr(scn, "softvolume_props") and scn.softvolume_props.live_update:
             try:
-                solve_scene(scn, live_override=True)
+                solve_scene(scn, live_override=(_solver is not None))
             except Exception as exc:
                 scn.softvolume_props.last_status = str(exc)
+
+    def _on_live_toggled(self, context):
+        scn = context.scene if context is not None else None
+        if scn is not None and self.live_update and _solver is None:
+            if any(o.type == "MESH" and o.get("softvolume_role") == "bone" for o in scn.objects):
+                try:
+                    solve_scene(scn, live_override=False)
+                except Exception as exc:
+                    self.last_status = str(exc)
 
     class SOFTVOLUME_Props(bpy.types.PropertyGroup):
         dll_path: StringProperty(name="softvolume.dll", subtype="FILE_PATH", default=default_dll_path())
@@ -494,7 +503,7 @@ try:
         surround_offset: FloatProperty(name="Surface Offset", default=0.012, min=0.0, soft_max=0.25)
         auto_materials: BoolProperty(name="Translucent Layer Materials", default=True)
         skin_wireframe: BoolProperty(name="Skin Wireframe Overlay", default=True, update=_on_skin_wire_changed)
-        live_update: BoolProperty(name="Live Update", default=False)
+        live_update: BoolProperty(name="Live Update", default=False, update=_on_live_toggled)
         last_status: StringProperty(name="Status", default="idle")
 
     class SOFTVOLUME_OT_tag_role(bpy.types.Operator):
@@ -645,6 +654,74 @@ try:
             context.scene.softvolume_props.last_status = f"coupled {pts[0].name} <-> {pts[1].name}"
             return {"FINISHED"}
 
+    class SOFTVOLUME_OT_set_tightness(bpy.types.Operator):
+        bl_idname = "softvolume.set_tightness"
+        bl_label = "Set Selected Tightness"
+        bl_options = {"REGISTER", "UNDO"}
+        value: FloatProperty(default=0.0, min=0.0, max=1.0)
+        def execute(self, context):
+            pts = [o for o in context.selected_objects if o.get("softvolume_role") == "point"]
+            if not pts and context.active_object is not None and context.active_object.get("softvolume_role") == "point":
+                pts = [context.active_object]
+            if not pts:
+                self.report({"WARNING"}, "Select one or more Flesh Points first")
+                return {"CANCELLED"}
+            for o in pts:
+                o["softvolume_tightness"] = float(self.value)
+                o.softvolume_tightness = float(self.value)
+            scn = context.scene
+            scn.softvolume_props.last_status = f"set tightness={self.value:.2f} on {len(pts)} point(s)"
+            return {"FINISHED"}
+
+    class SOFTVOLUME_OT_attach_to_bone(bpy.types.Operator):
+        bl_idname = "softvolume.attach_to_bone"
+        bl_label = "Attach Points to Active Bone"
+        bl_options = {"REGISTER", "UNDO"}
+        def execute(self, context):
+            act = context.active_object
+            if act is None or act.get("softvolume_role") != "bone":
+                self.report({"WARNING"}, "Make the target Bone the active object (Shift select last)")
+                return {"CANCELLED"}
+            pts = [o for o in context.selected_objects if o.get("softvolume_role") == "point"]
+            if not pts:
+                self.report({"WARNING"}, "Select one or more Flesh Points to reattach")
+                return {"CANCELLED"}
+            for p_obj in pts:
+                parent_keep_world(p_obj, act)
+            if _api is not None and _solver:
+                _api.reset(_solver)
+            context.scene.softvolume_props.last_status = f"attached {len(pts)} point(s) to {act.name}"
+            return {"FINISHED"}
+
+    class SOFTVOLUME_OT_toggle_layer(bpy.types.Operator):
+        bl_idname = "softvolume.toggle_layer"
+        bl_label = "Toggle SoftVolume Layer"
+        layer: StringProperty(default="skin")
+        def execute(self, context):
+            scn = context.scene
+            objs = []
+            if self.layer == "bone":
+                objs = [o for o in scn.objects if o.get("softvolume_role") == "bone"]
+            elif self.layer == "muscle":
+                objs = [o for o in scn.objects if o.get("softvolume_role") == "muscle"]
+            elif self.layer == "point":
+                objs = [o for o in scn.objects if o.get("softvolume_role") == "point"]
+            elif self.layer == "flesh":
+                o = bpy.data.objects.get("SoftVolume_Flesh")
+                if o is not None:
+                    objs = [o]
+            elif self.layer == "skin":
+                o = bpy.data.objects.get("SoftVolume_Skin")
+                if o is not None:
+                    objs = [o]
+            if not objs:
+                return {"CANCELLED"}
+            show = any(o.hide_get() for o in objs)
+            for o in objs:
+                o.hide_set(not show)
+                o.hide_render = not show
+            return {"FINISHED"}
+
     class SOFTVOLUME_OT_solve(bpy.types.Operator):
         bl_idname = "softvolume.solve_once"
         bl_label = "Solve Flesh & Skin"
@@ -689,6 +766,10 @@ try:
             op.role = "none"
             if act is not None and role == "point":
                 box.prop(act, "softvolume_tightness", text="Point Tightness", slider=True)
+                trow = box.row(align=True)
+                for tv in (0.0, 0.35, 0.7, 1.0):
+                    op = trow.operator("softvolume.set_tightness", text=f"{tv:g}")
+                    op.value = tv
                 if act.parent is not None:
                     box.label(text=f"Attached Bone: {act.parent.name}", icon="CONSTRAINT_BONE")
                 partner = act.get("softvolume_coupled_to", "")
@@ -710,6 +791,7 @@ try:
             op.clear = False
             op = crow.operator("softvolume.couple_points", text="Uncouple", icon="UNLINKED")
             op.clear = True
+            pbox.operator("softvolume.attach_to_bone", icon="CONSTRAINT_BONE")
             pbox.operator("softvolume.clear_zero_points", icon="TRASH")
 
             #3. Solver settings and execution
@@ -728,12 +810,24 @@ try:
             col.prop(p, "auto_materials")
             col.prop(p, "skin_wireframe")
             col.prop(p, "live_update")
+            lrow = sbox.row(align=True)
+            scn = context.scene
+            layer_vis = {
+                "bone": any(not o.hide_get() for o in scn.objects if o.get("softvolume_role") == "bone"),
+                "muscle": any(not o.hide_get() for o in scn.objects if o.get("softvolume_role") == "muscle"),
+                "flesh": (bpy.data.objects.get("SoftVolume_Flesh") is not None and not bpy.data.objects["SoftVolume_Flesh"].hide_get()),
+                "skin": (bpy.data.objects.get("SoftVolume_Skin") is not None and not bpy.data.objects["SoftVolume_Skin"].hide_get()),
+                "point": any(not o.hide_get() for o in scn.objects if o.get("softvolume_role") == "point"),
+            }
+            for lid, lbl in (("bone", "Bone"), ("muscle", "Muscle"), ("flesh", "Flesh"), ("skin", "Skin"), ("point", "Pts")):
+                op = lrow.operator("softvolume.toggle_layer", text=lbl, icon="HIDE_OFF" if layer_vis[lid] else "HIDE_ON")
+                op.layer = lid
             col.separator()
             col.operator("softvolume.solve_once", icon="PLAY")
             col.operator("softvolume.reset_solver", icon="FILE_REFRESH")
             sbox.label(text=p.last_status)
 
-    _CLASSES = [SOFTVOLUME_Props, SOFTVOLUME_OT_tag_role, SOFTVOLUME_OT_add_point, SOFTVOLUME_OT_auto_surround, SOFTVOLUME_OT_clear_zero, SOFTVOLUME_OT_couple_points, SOFTVOLUME_OT_solve, SOFTVOLUME_OT_reset, SOFTVOLUME_PT_panel]
+    _CLASSES = [SOFTVOLUME_Props, SOFTVOLUME_OT_tag_role, SOFTVOLUME_OT_add_point, SOFTVOLUME_OT_auto_surround, SOFTVOLUME_OT_clear_zero, SOFTVOLUME_OT_couple_points, SOFTVOLUME_OT_attach_to_bone, SOFTVOLUME_OT_set_tightness, SOFTVOLUME_OT_toggle_layer, SOFTVOLUME_OT_solve, SOFTVOLUME_OT_reset, SOFTVOLUME_PT_panel]
     _busy = False
 
     @persistent
