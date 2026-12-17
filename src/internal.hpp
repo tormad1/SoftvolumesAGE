@@ -116,9 +116,11 @@ inline double pointSegmentDist(const Vec3 &p, const Vec3 &a, const Vec3 &b) {
 struct GuideSurface {
     std::vector<Vec3> dots;
     std::vector<SurfaceIndex> meshes;
+    std::vector<std::pair<Id, Id>> guideIds;
     std::vector<std::pair<Vec3, Vec3>> links;
 
     explicit GuideSurface(const Region &reg);
+    bool sync(const Region &reg);
     Vec3 closest(const Vec3 &p) const;
 };
 

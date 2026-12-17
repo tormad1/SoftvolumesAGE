@@ -213,8 +213,42 @@ GuideSurface::GuideSurface(const Region &reg) {
     };
     for (const auto &g : reg.guides) {
         Vec3 a, b;
-        if (findPt(g.first, a) && findPt(g.second, b)) links.emplace_back(a, b - a);
+        if (findPt(g.first, a) && findPt(g.second, b)) {
+            guideIds.emplace_back(g.first, g.second);
+            links.emplace_back(a, b - a);
+        }
     }
+}
+
+bool GuideSurface::sync(const Region &reg) {
+    size_t dotIdx = 0, meshIdx = 0;
+    for (const auto &bn : reg.bones) {
+        if (bn.isDot() && !bn.mesh.vertices.empty()) {
+            if (dotIdx >= dots.size()) return false;
+            dots[dotIdx++] = bn.mesh.vertices.front();
+        } else if (!bn.mesh.faces.empty()) {
+            if (meshIdx >= meshes.size() || !meshes[meshIdx].refit(bn.mesh)) return false;
+            ++meshIdx;
+        }
+    }
+    if (dotIdx != dots.size() || meshIdx != meshes.size()) return false;
+
+    auto findPt = [&](Id id) -> const ControlPoint * {
+        for (const auto &pt : reg.points) {
+            if (pt.id == id) return &pt;
+        }
+        return nullptr;
+    };
+    size_t linkIdx = 0;
+    for (const auto &g : reg.guides) {
+        const auto *a = findPt(g.first);
+        const auto *b = findPt(g.second);
+        if (!a || !b) continue;
+        if (linkIdx >= guideIds.size() || guideIds[linkIdx] != g) return false;
+        links[linkIdx] = {a->position, b->position - a->position};
+        ++linkIdx;
+    }
+    return linkIdx == guideIds.size();
 }
 
 //closest point across all dot bones, mesh bones, and guide segments
