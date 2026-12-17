@@ -197,9 +197,9 @@ double liftSample(const Vec3 &p, const Vec3 &n, const std::vector<detail::Surfac
         const auto &bvh = obsBvhs[i];
         detail::ContactHit hit = bvh.queryContact(p);
         double pen = clearance - hit.signedDist;
-        if (pen > 0.0) {
+        if (pen > 0.0 && (hit.signedDist < 0.0 || n.dot(hit.normal) > 0.15)) {
             double proj = (hit.pt + clearance * hit.normal - p).dot(n);
-            need = std::max(need, std::max(pen, proj));
+            if (proj > 0.0) need = std::max(need, std::max(pen, proj));
         }
     }
     return need;
@@ -288,14 +288,20 @@ struct ObstacleGroups {
 
     std::vector<detail::ContactHit> contacts(const Mesh &obs, const detail::SurfaceIndex &skinBvh, const Box &skinBox, double clearance) const {
         std::vector<detail::ContactHit> out;
+        bool touchesInterior = false;
         for (const auto &blk : blocks) {
             const int sample = (blk.start + blk.end - 1) / 2;
             const Vec3 &p = obs.vertices[order[sample]];
             //ignore obstacle patches belonging to another limb segment outside this region's skin box
             if (!skinBox.contains(p)) continue;
             detail::ContactHit hit = skinBvh.queryContact(p);
-            if (hit.face >= 0 && hit.signedDist + clearance > 0.0) out.push_back(std::move(hit));
+            if (hit.face >= 0) {
+                if (hit.signedDist <= 0.001) touchesInterior = true;
+                if (hit.signedDist + clearance > 0.0) out.push_back(std::move(hit));
+            }
         }
+        //skip adjacent separate bones or solids across an air gap that never penetrate this flesh shell
+        if (!touchesInterior) out.clear();
         return out;
     }
 };
