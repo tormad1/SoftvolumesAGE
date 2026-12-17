@@ -48,12 +48,25 @@ public:
         }
         cv.notify_all();
 
-        //main thread participates as lane 0
-        while (true) {
-            int i = nextIdx.fetch_add(1, std::memory_order_relaxed);
-            if (i >= count) break;
-            fn(i);
+        //main thread participates as lane 0, mark inWorker so nested parallelFor calls wont deadlock runMutex
+        bool prevWorker = inWorker;
+        inWorker = true;
+        try {
+            while (true) {
+                int i = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                if (i >= count) break;
+                fn(i);
+            }
+        } catch (...) {
+            inWorker = prevWorker;
+            std::unique_lock<std::mutex> lk(mtx);
+            doneCv.notify_all();
+            doneCv.wait(lk, [&]() { return remaining.load(std::memory_order_acquire) == 0; });
+            activeTask = nullptr;
+            activeRem = nullptr;
+            throw;
         }
+        inWorker = prevWorker;
 
         std::unique_lock<std::mutex> lk(mtx);
         doneCv.wait(lk, [&]() { return remaining.load(std::memory_order_acquire) == 0; });
