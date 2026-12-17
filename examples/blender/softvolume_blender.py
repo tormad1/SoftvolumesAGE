@@ -471,11 +471,19 @@ try:
         if obj is not None:
             obj.show_wire = bool(self.skin_wireframe)
 
+    def _on_live_param_changed(self, context):
+        scn = context.scene if context is not None else None
+        if scn is not None and hasattr(scn, "softvolume_props") and scn.softvolume_props.live_update:
+            try:
+                solve_scene(scn, live_override=True)
+            except Exception as exc:
+                scn.softvolume_props.last_status = str(exc)
+
     class SOFTVOLUME_Props(bpy.types.PropertyGroup):
         dll_path: StringProperty(name="softvolume.dll", subtype="FILE_PATH", default=default_dll_path())
-        target_volume: FloatProperty(name="Target Volume", default=0.085, min=0.0001, soft_max=5.0)
-        cell_size: FloatProperty(name="Cell Size", default=0.055, min=0.005, soft_max=0.5)
-        skin_cell_size: FloatProperty(name="Skin Cell", default=0.05, min=0.005, soft_max=0.5)
+        target_volume: FloatProperty(name="Target Volume", default=0.085, min=0.0001, soft_max=5.0, precision=4, step=0.05, update=_on_live_param_changed)
+        cell_size: FloatProperty(name="Cell Size", default=0.055, min=0.005, soft_max=0.5, precision=3, step=0.2)
+        skin_cell_size: FloatProperty(name="Skin Cell", default=0.05, min=0.005, soft_max=0.5, precision=3, step=0.2)
         locality: FloatProperty(name="Locality", default=0.0, min=0.0, soft_max=1.0)
         iterations: IntProperty(name="Iterations", default=24, min=1, max=128)
         flesh_quality: EnumProperty(name="Flesh", items=[("0", "Full", ""), ("2", "Adaptive", ""), ("1", "Preview", ""), ("3", "Live", "")], default="0")
