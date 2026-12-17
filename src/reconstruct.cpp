@@ -198,14 +198,48 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
     std::vector<Vec3> supportPts;
     ConstraintResiduals cr;
     std::vector<Diagnostic> lastDiags;
+    Mesh bestM;
+    ConstraintResiduals bestCr;
+    std::vector<Diagnostic> bestDiags;
+    auto betterFit = [](const ConstraintResiduals &cand, const ConstraintResiduals &best) {
+        if (cand.meshValid != best.meshValid) return cand.meshValid;
+        auto residualSum = [](const ConstraintResiduals &r) { return r.maxBoneExposure + r.maxPinError + r.maxOutsidePoint + r.volumeError; };
+        if (!cand.meshValid) return residualSum(cand) < residualSum(best);
+        bool candVolOk = cand.volumeError <= 0.05;
+        bool bestVolOk = best.volumeError <= 0.05;
+        if (candVolOk != bestVolOk) return candVolOk;
+        if (!candVolOk) return cand.volumeError < best.volumeError;
+        double candMax = std::max({cand.maxBoneExposure, cand.maxPinError, cand.maxOutsidePoint}) + cand.volumeError;
+        double bestMax = std::max({best.maxBoneExposure, best.maxPinError, best.maxOutsidePoint}) + best.volumeError;
+        return candMax < bestMax;
+    };
+    auto keepBest = [&]() {
+        if (bestM.faces.empty() || betterFit(cr, bestCr)) {
+            bestM = m;
+            bestCr = cr;
+            bestDiags = lastDiags;
+        }
+    };
+
     FitWork work;
     auto runPasses = [&](const Mesh &curSeed, bool softenPins, double cs, StressReference stressRef) {
+        Mesh passBestM;
+        ConstraintResiduals passBestCr;
+        std::vector<Diagnostic> passBestDiags;
         for (int pass = 0; pass < 4; ++pass) {
             work.passes++;
             lastDiags.clear();
             m = detail::solveVolumeShell(reg, curSeed, reg.targetVolume, cfg.maxIterations, supportPts, softenPins, cs * 1.5, cfg.volume, stressRef);
             cr = measureRegion(reg, m, lastDiags);
-            if (cr.maxBoneExposure <= 1e-3) break;
+            if (passBestM.faces.empty() || betterFit(cr, passBestCr)) {
+                passBestM = m;
+                passBestCr = cr;
+                passBestDiags = lastDiags;
+            } else if (!cr.meshValid && passBestCr.meshValid && passBestCr.volumeError <= 0.05) {
+                //do not overwrite a valid volume matched shell if extra support pushes fold a crease
+                break;
+            }
+            if (cr.meshValid && cr.volumeError <= 0.05 && cr.maxBoneExposure <= 1e-3) break;
 
             detail::SurfaceIndex bvh(m);
             auto exposed = detail::exposedBonePoints(reg, bvh, 1e-4);
@@ -231,20 +265,33 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
             }
             if (added == 0) break;
         }
+        if (!passBestM.faces.empty()) {
+            m = std::move(passBestM);
+            cr = passBestCr;
+            lastDiags = std::move(passBestDiags);
+        }
+        keepBest();
     };
 
     runPasses(seed, false, regCs, cfg.stressReference);
 
     //if 2 hard pins sat too close and folded the mesh or missed, retry with nearby pins softened
-    if ((!cr.meshValid || cr.maxPinError > 1e-2) && detail::hasClosePins(reg, regCs * 1.5)) {
+    if ((!bestCr.meshValid || bestCr.maxPinError > 1e-2) && detail::hasClosePins(reg, regCs * 1.5)) {
         work.retries++;
         work.lastRetry = FitRetry::ClosePins;
         runPasses(seed, true, regCs, cfg.stressReference);
     }
 
+    //fallback to rest shape preservation on seed if curvature smoothing folded a bent crease or lost volume
+    if ((!bestCr.meshValid || bestCr.volumeError > 0.05) && cfg.stressReference == StressReference::Surface && !seed.faces.empty()) {
+        supportPts.clear();
+        work.retries++;
+        runPasses(seed, false, regCs, StressReference::Displacement);
+    }
+
     Mesh fineSeed;
-    //if mesh still folds or pins miss, try half cell size grid once within grid memory budget
-    if (!cr.meshValid || cr.maxPinError > 1e-2 || cr.maxOutsidePoint > 1e-2) {
+    //if mesh still folds, loses volume or pins miss, try half cell size grid once within grid memory budget
+    if (!bestCr.meshValid || bestCr.volumeError > 0.05 || bestCr.maxPinError > 1e-2 || bestCr.maxOutsidePoint > 1e-2) {
         double fineCs = 0.5 * regCs;
         try {
             fineSeed = seedFromGrid(reg, fineCs, seams);
@@ -259,19 +306,31 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         }
     }
 
-    //retry a folded fit without pulling the shell away from its rest shape
-    if (!cr.meshValid && cfg.stressReference == StressReference::Surface && !fineSeed.faces.empty()) {
-        auto failedMesh = std::move(m);
-        auto failedDiags = std::move(lastDiags);
-        auto failedResiduals = cr;
+    //retry a folded fine fit without pulling the shell away from its rest shape
+    if ((!bestCr.meshValid || bestCr.volumeError > 0.05) && cfg.stressReference == StressReference::Surface && !fineSeed.faces.empty()) {
         supportPts.clear();
         work.retries++;
         runPasses(fineSeed, false, 0.5 * regCs, StressReference::Displacement);
-        if (!cr.meshValid || cr.maxBoneExposure > 1e-3 || cr.maxPinError > 1e-2 || cr.maxOutsidePoint > 1e-2 || cr.volumeError > 0.02) {
-            m = std::move(failedMesh);
-            lastDiags = std::move(failedDiags);
-            cr = failedResiduals;
+    }
+
+    //last resort if grid pinched a narrow joint gap: try slightly coarser voxel step preserving rest seed
+    if (!bestCr.meshValid || bestCr.volumeError > 0.05) {
+        try {
+            double coarseCs = 1.25 * regCs;
+            Mesh coarseSeed = seedFromGrid(reg, coarseCs, seams);
+            if (!coarseSeed.faces.empty()) {
+                supportPts.clear();
+                work.retries++;
+                runPasses(coarseSeed, false, coarseCs, StressReference::Displacement);
+            }
+        } catch (const std::length_error &) {
         }
+    }
+
+    if (!bestM.faces.empty()) {
+        m = std::move(bestM);
+        cr = bestCr;
+        lastDiags = std::move(bestDiags);
     }
 
     if (cfg.settleIterations > 0 && (!cr.meshValid || cr.maxPinError > 1e-3 || cr.volumeError > 0.01)) {
