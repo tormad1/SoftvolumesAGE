@@ -171,6 +171,13 @@ ConstraintResiduals measureRegion(const Region &reg, const Mesh &m, std::vector<
     return cr;
 }
 
+//shrink cell size proportionally for small regions like fingers while keeping large limbs coarse
+double regionCell(const Region &reg, double cfgCs) {
+    if (reg.targetVolume <= 0.0) return cfgCs;
+    double charLen = std::cbrt(reg.targetVolume);
+    return std::min(cfgCs, std::max(0.40 * cfgCs, 0.14 * charLen));
+}
+
 //fit one region and refit with extra bone support contacts if bones poke out
 RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector<Diagnostic> &diags, const std::vector<detail::SeamSegment> &seams = {}) {
     RegionResult rr;
@@ -183,9 +190,10 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         return rr;
     }
 
+    double regCs = regionCell(reg, cfg.cellSize);
     Mesh seed;
-    if (reg.bones.size() == 1 && !reg.bones[0].isDot()) seed = detail::inflateBoneSeed(reg.bones[0], reg.targetVolume, cfg.cellSize);
-    if (seed.faces.empty()) seed = seedFromGrid(reg, cfg.cellSize, seams);
+    if (reg.bones.size() == 1 && !reg.bones[0].isDot()) seed = detail::inflateBoneSeed(reg.bones[0], reg.targetVolume, regCs);
+    if (seed.faces.empty()) seed = seedFromGrid(reg, regCs, seams);
 
     std::vector<Vec3> supportPts;
     ConstraintResiduals cr;
@@ -225,19 +233,19 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         }
     };
 
-    runPasses(seed, false, cfg.cellSize, cfg.stressReference);
+    runPasses(seed, false, regCs, cfg.stressReference);
 
     //if 2 hard pins sat too close and folded the mesh or missed, retry with nearby pins softened
-    if ((!cr.meshValid || cr.maxPinError > 1e-2) && detail::hasClosePins(reg, cfg.cellSize * 1.5)) {
+    if ((!cr.meshValid || cr.maxPinError > 1e-2) && detail::hasClosePins(reg, regCs * 1.5)) {
         work.retries++;
         work.lastRetry = FitRetry::ClosePins;
-        runPasses(seed, true, cfg.cellSize, cfg.stressReference);
+        runPasses(seed, true, regCs, cfg.stressReference);
     }
 
     Mesh fineSeed;
     //if mesh still folds or pins miss, try half cell size grid once within grid memory budget
     if (!cr.meshValid || cr.maxPinError > 1e-2 || cr.maxOutsidePoint > 1e-2) {
-        double fineCs = 0.5 * cfg.cellSize;
+        double fineCs = 0.5 * regCs;
         try {
             fineSeed = seedFromGrid(reg, fineCs, seams);
             if (!fineSeed.faces.empty()) {
@@ -258,7 +266,7 @@ RegionResult fitRegion(const Region &reg, const SolverSettings &cfg, std::vector
         auto failedResiduals = cr;
         supportPts.clear();
         work.retries++;
-        runPasses(fineSeed, false, 0.5 * cfg.cellSize, StressReference::Displacement);
+        runPasses(fineSeed, false, 0.5 * regCs, StressReference::Displacement);
         if (!cr.meshValid || cr.maxBoneExposure > 1e-3 || cr.maxPinError > 1e-2 || cr.maxOutsidePoint > 1e-2 || cr.volumeError > 0.02) {
             m = std::move(failedMesh);
             lastDiags = std::move(failedDiags);
