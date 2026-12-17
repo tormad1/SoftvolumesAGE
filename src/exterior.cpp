@@ -273,11 +273,14 @@ struct ObstacleGroups {
         if (!order.empty()) partition(obs.vertices, 0, static_cast<int>(order.size()));
     }
 
-    std::vector<detail::ContactHit> contacts(const Mesh &obs, const detail::SurfaceIndex &skinBvh, double clearance) const {
+    std::vector<detail::ContactHit> contacts(const Mesh &obs, const detail::SurfaceIndex &skinBvh, const Box &skinBox, double clearance) const {
         std::vector<detail::ContactHit> out;
         for (const auto &blk : blocks) {
             const int sample = (blk.start + blk.end - 1) / 2;
-            detail::ContactHit hit = skinBvh.queryContact(obs.vertices[order[sample]]);
+            const Vec3 &p = obs.vertices[order[sample]];
+            //ignore obstacle patches belonging to another limb segment outside this region's skin box
+            if (!skinBox.contains(p)) continue;
+            detail::ContactHit hit = skinBvh.queryContact(p);
             if (hit.face >= 0 && hit.signedDist + clearance > 0.0) out.push_back(std::move(hit));
         }
         return out;
@@ -440,6 +443,13 @@ SkinResult visualSkin(const SkinRequest &req) {
         return out;
     }
 
+    std::vector<Box> obsBoxes(obstacles.size());
+    for (size_t i = 0; i < obstacles.size(); ++i) {
+        obsBoxes[i] = meshBounds(obstacles[i]);
+        obsBoxes[i].min().array() -= std::max(req.clearance, 0.0) + 1e-4;
+        obsBoxes[i].max().array() += std::max(req.clearance, 0.0) + 1e-4;
+    }
+
     for (const auto &rr : req.flesh) {
         if (rr.mesh.faces.empty()) continue;
         gSkinWs.syncTopology(rr.mesh);
@@ -449,6 +459,9 @@ SkinResult visualSkin(const SkinRequest &req) {
 
         //visual mode samples each local obstacle patch; Accurate mode still uses the full volume union below
         if (!obstacles.empty()) {
+            Box skinBox = meshBounds(lifted);
+            skinBox.min().array() -= std::max(req.clearance, 0.0) + 1e-4;
+            skinBox.max().array() += std::max(req.clearance, 0.0) + 1e-4;
             auto bvhIt = std::find_if(gSkinWs.skinBvhs.begin(), gSkinWs.skinBvhs.end(), [&](const auto &entry) { return entry.region == rr.id; });
             if (bvhIt == gSkinWs.skinBvhs.end()) {
                 gSkinWs.skinBvhs.push_back({rr.id, detail::SurfaceIndex(lifted)});
@@ -460,11 +473,12 @@ SkinResult visualSkin(const SkinRequest &req) {
             std::vector<std::vector<double>> byObstacle(obstacles.size(), std::vector<double>(lifted.vertices.size(), 0.0));
 
             detail::parallelFor(static_cast<int>(obstacles.size()), [&](int oi) {
+                if (!obsBoxes[oi].intersects(skinBox)) return;
                 const auto &obs = obstacles[oi];
                 auto &extra = byObstacle[oi];
                 auto &og = obstacleGroups[oi];
                 if (og.order.size() != obs.vertices.size()) og.build(obs);
-                auto hits = og.contacts(obs, skinBvh, req.clearance);
+                auto hits = og.contacts(obs, skinBvh, skinBox, req.clearance);
                 for (const auto &hit : hits) {
                     double protrude = hit.signedDist + req.clearance;
                     if (protrude <= 0.0 || hit.face < 0) continue;
