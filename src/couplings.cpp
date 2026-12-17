@@ -248,7 +248,7 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
     for (const auto &fp : freePts) grow(fp);
     for (const auto &s : seams) { grow(s.anchor); grow(s.site); }
 
-    double rad = std::max(cs * 1.8, 0.05);
+    double rad = std::max(cs * 1.4, 1e-4);
     double pad = rad + cs * 3.0;
     lo.array() -= pad;
     hi.array() += pad;
