@@ -36,7 +36,7 @@ struct SurfaceEnergy {
     void init(const Mesh &m, double bendScale = 0.25) {
         SurfaceMetric sm = SurfaceMetric::build(m);
         double h2 = sm.totalArea / std::max(1, static_cast<int>(m.faces.size()));
-        double bendW = std::max(h2 * bendScale, 1e-6);
+        double bendW = std::max(h2 * bendScale, 1e-12);
         base = sm.energy(1.0, bendW);
         mass = sm.mass;
     }
@@ -265,7 +265,7 @@ Mesh inflateBoneSeed(const Bone &bn, double targetVol, double cs) {
     }
 
     smoothedNormals(m, 2);
-    double pad = std::max(cs * 0.5, 0.01);
+    double pad = std::max(cs * 0.5, 1e-4);
     for (size_t i = 0; i < m.vertices.size(); ++i) m.vertices[i] += pad * m.normals[i];
     if (targetVol > enclosedVolume(m)) matchVolume(m, targetVol, 8);
     computeNormals(m);
