@@ -239,174 +239,9 @@ struct LiftContacts {
     }
 };
 
-//reusable workspace across animated skin frames: refits obstacle bvhs and carries rigid base motion
-//2d yz triangle binning for fast +X ray parity queries in Visual skin mode
-//https://en.wikipedia.org/wiki/Grid_(spatial_index)
-struct SkinRays {
-    struct FaceRect {
-        int y0 = 0;
-        int y1 = -1;
-        int z0 = 0;
-        int z1 = -1;
-    };
-
-    Vec3 lo = Vec3::Zero();
-    Vec3 hi = Vec3::Zero();
-    int ny = 32;
-    int nz = 32;
-    double invX = 1.0;
-    double invY = 1.0;
-    double invZ = 1.0;
-    std::vector<std::vector<int>> bins;
-    //64 slice swept x occupancy bitmask per yz bin for instant ray pruning
-    //https://en.wikipedia.org/wiki/Bit_field
-    std::vector<std::uint64_t> binMask;
-    std::vector<FaceRect> faceRects;
-    const Mesh *mesh = nullptr;
-
-    void clear() {
-        bins.clear();
-        binMask.clear();
-        faceRects.clear();
-        mesh = nullptr;
-    }
-
-    std::uint64_t xRangeMask(double minX, double maxX) const {
-        int s0 = std::clamp(static_cast<int>(std::floor((minX - lo.x()) * invX)), 0, 63);
-        int s1 = std::clamp(static_cast<int>(std::floor((maxX - lo.x()) * invX)), 0, 63);
-        std::uint64_t hiBit = (s1 == 63) ? ~std::uint64_t(0) : ((std::uint64_t(1) << (s1 + 1)) - 1);
-        std::uint64_t loBit = (s0 == 0) ? std::uint64_t(0) : ((std::uint64_t(1) << s0) - 1);
-        return hiBit ^ loBit;
-    }
-
-    void markSwept(const Mesh &m, int fi, const FaceRect &r) {
-        const Face &f = m.faces[fi];
-        double minX = std::min({m.vertices[f[0]].x(), m.vertices[f[1]].x(), m.vertices[f[2]].x()});
-        double maxX = std::max({m.vertices[f[0]].x(), m.vertices[f[1]].x(), m.vertices[f[2]].x()});
-        std::uint64_t msk = xRangeMask(minX, maxX);
-        for (int iz = r.z0; iz <= r.z1; ++iz) {
-            for (int iy = r.y0; iy <= r.y1; ++iy) binMask[static_cast<size_t>(iz) * ny + iy] |= msk;
-        }
-    }
-
-    FaceRect rectFor(const Mesh &m, int fi) const {
-        const Face &f = m.faces[fi];
-        const Vec3 &a = m.vertices[f[0]];
-        const Vec3 &b0 = m.vertices[f[1]];
-        const Vec3 &c = m.vertices[f[2]];
-        FaceRect r;
-        r.y0 = std::clamp(static_cast<int>(std::floor((std::min({a.y(), b0.y(), c.y()}) - lo.y()) * invY)), 0, ny - 1);
-        r.y1 = std::clamp(static_cast<int>(std::floor((std::max({a.y(), b0.y(), c.y()}) - lo.y()) * invY)), 0, ny - 1);
-        r.z0 = std::clamp(static_cast<int>(std::floor((std::min({a.z(), b0.z(), c.z()}) - lo.z()) * invZ)), 0, nz - 1);
-        r.z1 = std::clamp(static_cast<int>(std::floor((std::max({a.z(), b0.z(), c.z()}) - lo.z()) * invZ)), 0, nz - 1);
-        return r;
-    }
-
-    void build(const Mesh &m) {
-        mesh = &m;
-        Box b = meshBounds(m);
-        Vec3 ext = b.sizes();
-        double pad = std::max(ext.maxCoeff() * 0.05, 1e-3);
-        lo = b.min();
-        hi = b.max();
-        lo.array() -= pad;
-        hi.array() += pad;
-
-        //quantise 2d bin counts to match yz aspect ratio instead of fixed 32x32
-        double sy = std::max(hi.y() - lo.y(), 1e-6);
-        double sz = std::max(hi.z() - lo.z(), 1e-6);
-        double ratio = std::clamp(sy / sz, 0.125, 8.0);
-        double target = std::clamp(static_cast<double>(m.faces.size()) * 0.5, 64.0, 2048.0);
-        ny = std::clamp(static_cast<int>(std::round(std::sqrt(target * ratio))), 8, 128);
-        nz = std::clamp(static_cast<int>(std::round(std::sqrt(target / ratio))), 8, 128);
-        invX = 64.0 / std::max(hi.x() - lo.x(), 1e-6);
-        invY = static_cast<double>(ny) / sy;
-        invZ = static_cast<double>(nz) / sz;
-
-        bins.assign(static_cast<size_t>(ny) * static_cast<size_t>(nz), {});
-        binMask.assign(static_cast<size_t>(ny) * static_cast<size_t>(nz), 0);
-        faceRects.resize(m.faces.size());
-        for (int fi = 0; fi < static_cast<int>(m.faces.size()); ++fi) {
-            FaceRect r = rectFor(m, fi);
-            faceRects[fi] = r;
-            for (int iz = r.z0; iz <= r.z1; ++iz) {
-                for (int iy = r.y0; iy <= r.y1; ++iy) bins[static_cast<size_t>(iz) * ny + iy].push_back(fi);
-            }
-            markSwept(m, fi, r);
-        }
-    }
-
-    //incremental local bin edit when moving skin stays within existing padded bounds
-    void fill(const Mesh &m) {
-        if (bins.empty() || faceRects.size() != m.faces.size()) {
-            build(m);
-            return;
-        }
-        Box b = meshBounds(m);
-        if ((b.min().array() < lo.array()).any() || (b.max().array() > hi.array()).any()) {
-            build(m);
-            return;
-        }
-        mesh = &m;
-        for (int fi = 0; fi < static_cast<int>(m.faces.size()); ++fi) {
-            FaceRect oldR = faceRects[fi];
-            FaceRect newR = rectFor(m, fi);
-            if (oldR.y0 == newR.y0 && oldR.y1 == newR.y1 && oldR.z0 == newR.z0 && oldR.z1 == newR.z1) continue;
-            for (int iz = oldR.z0; iz <= oldR.z1; ++iz) {
-                for (int iy = oldR.y0; iy <= oldR.y1; ++iy) {
-                    auto &cell = bins[static_cast<size_t>(iz) * ny + iy];
-                    cell.erase(std::remove(cell.begin(), cell.end(), fi), cell.end());
-                }
-            }
-            for (int iz = newR.z0; iz <= newR.z1; ++iz) {
-                for (int iy = newR.y0; iy <= newR.y1; ++iy) bins[static_cast<size_t>(iz) * ny + iy].push_back(fi);
-            }
-            faceRects[fi] = newR;
-            markSwept(m, fi, newR);
-        }
-    }
-
-    bool inside(const Vec3 &p) const {
-        if (!mesh || bins.empty()) return false;
-        if (p.x() < lo.x() || p.x() > hi.x() || p.y() < lo.y() || p.y() > hi.y() || p.z() < lo.z() || p.z() > hi.z()) return false;
-        int iy = std::clamp(static_cast<int>(std::floor((p.y() - lo.y()) * invY)), 0, ny - 1);
-        int iz = std::clamp(static_cast<int>(std::floor((p.z() - lo.z()) * invZ)), 0, nz - 1);
-        size_t bIdx = static_cast<size_t>(iz) * ny + iy;
-        int sx = std::clamp(static_cast<int>(std::floor((p.x() - lo.x()) * invX)), 0, 63);
-        if ((binMask[bIdx] >> sx) == 0) return false;
-        const auto &cell = bins[bIdx];
-
-        const Vec3 dir(1.0, 0.0, 0.0);
-        int hits = 0;
-        for (int fi : cell) {
-            const Face &f = mesh->faces[fi];
-            const Vec3 &a = mesh->vertices[f[0]];
-            const Vec3 &b0 = mesh->vertices[f[1]];
-            const Vec3 &c = mesh->vertices[f[2]];
-            Vec3 e1 = b0 - a;
-            Vec3 e2 = c - a;
-            Vec3 h = dir.cross(e2);
-            double det = e1.dot(h);
-            if (std::abs(det) < 1e-12) continue;
-            double inv = 1.0 / det;
-            Vec3 s = p - a;
-            double u = inv * s.dot(h);
-            if (u < 0.0 || u > 1.0) continue;
-            Vec3 q = s.cross(e1);
-            double v = inv * dir.dot(q);
-            if (v < 0.0 || u + v > 1.0) continue;
-            if (inv * e2.dot(q) > 0.0) hits++;
-        }
-        return (hits & 1) != 0;
-    }
-};
-
-//median partition obstacle vertices into small bounding sphere skip groups
-//https://en.wikipedia.org/wiki/Bounding_sphere
+//partition obstacle points into local patches so visual skin needs fewer contacts
 struct ObstacleGroups {
     struct Block {
-        Vec3 center = Vec3::Zero();
-        double rad = 0.0;
         int start = 0;
         int end = 0;
     };
@@ -416,12 +251,7 @@ struct ObstacleGroups {
 
     void partition(const std::vector<Vec3> &verts, int lo, int hi) {
         if (hi - lo <= 16) {
-            Box b;
-            for (int i = lo; i < hi; ++i) b.extend(verts[order[i]]);
-            Vec3 c = b.center();
-            double r2 = 0.0;
-            for (int i = lo; i < hi; ++i) r2 = std::max(r2, (verts[order[i]] - c).squaredNorm());
-            blocks.push_back({c, std::sqrt(r2), lo, hi});
+            blocks.push_back({lo, hi});
             return;
         }
         Box b;
@@ -443,71 +273,37 @@ struct ObstacleGroups {
         if (!order.empty()) partition(obs.vertices, 0, static_cast<int>(order.size()));
     }
 
-    bool covered(const Block &blk, const SkinRays &rays, const detail::SurfaceIndex &skinBvh, double clearance) const {
-        if (!rays.inside(blk.center)) return false;
-        return skinBvh.unsignedDistance(blk.center) > blk.rad + clearance;
-    }
-
-    std::vector<Vec3> exposed(const Mesh &obs, const SkinRays &rays, const detail::SurfaceIndex &skinBvh, double clearance) const {
-        std::vector<Vec3> out;
+    std::vector<detail::ContactHit> contacts(const Mesh &obs, const detail::SurfaceIndex &skinBvh, double clearance) const {
+        std::vector<detail::ContactHit> out;
         for (const auto &blk : blocks) {
-            if (covered(blk, rays, skinBvh, clearance)) continue;
-            for (int i = blk.start; i < blk.end; ++i) {
-                const Vec3 &p = obs.vertices[order[i]];
-                if (!rays.inside(p) || skinBvh.unsignedDistance(p) <= clearance) out.push_back(p);
-            }
+            const int sample = (blk.start + blk.end - 1) / 2;
+            detail::ContactHit hit = skinBvh.queryContact(obs.vertices[order[sample]]);
+            if (hit.face >= 0 && hit.signedDist + clearance > 0.0) out.push_back(std::move(hit));
         }
         return out;
     }
 };
 
-//lift only obstacle samples that can be near or outside the current skin
-void liftContactGrouped(Mesh &skin, const std::vector<Mesh> &obstacles, double clearance) {
-    if (skin.faces.empty() || obstacles.empty()) return;
-    detail::SurfaceIndex skinBvh;
-    if (!detail::verifiedPose(skin, skinBvh)) skinBvh = detail::SurfaceIndex(skin);
-    std::vector<std::vector<double>> byObstacle(obstacles.size(), std::vector<double>(skin.vertices.size(), 0.0));
-
-    detail::parallelFor(static_cast<int>(obstacles.size()), [&](int oi) {
-        const auto &obs = obstacles[oi];
-        auto &extra = byObstacle[oi];
-        ObstacleGroups groups;
-        groups.build(obs);
-        for (const auto &block : groups.blocks) {
-            double centerDist = skinBvh.signedDistance(block.center);
-            if (centerDist < -(block.rad + clearance)) continue;
-            for (int i = block.start; i < block.end; ++i) {
-                const Vec3 &ov = obs.vertices[groups.order[i]];
-                detail::ContactHit hit = skinBvh.queryContact(ov);
-                double protrude = hit.signedDist + clearance;
-                if (protrude <= 0.0 || hit.face < 0) continue;
-
-                const Face &f = skin.faces[hit.face];
-                double wSum = std::max(hit.bary.squaredNorm(), 1e-6);
-                for (int k = 0; k < 3; ++k) {
-                    double w = std::clamp(hit.bary[k], 0.0, 1.0);
-                    double need = protrude * (w / wSum);
-                    extra[f[k]] = std::max(extra[f[k]], need);
-                }
-            }
-        }
-    });
-
-    for (size_t i = 0; i < skin.vertices.size(); ++i) {
-        double extra = 0.0;
-        for (const auto &part : byObstacle) extra = std::max(extra, part[i]);
-        if (extra > 0.0) skin.vertices[i] += extra * skin.normals[i];
-    }
-    detail::computeNormals(skin);
-}
-
 struct SkinWorkspace {
+    struct ExtraCheck {
+        std::vector<Face> faces;
+        size_t vertexCount = 0;
+        bool ready = false;
+    };
+
+    struct SkinBvh {
+        Id region = 0;
+        detail::SurfaceIndex bvh;
+    };
+
     LiftContacts broad;
-    SkinRays rays;
     std::vector<detail::SurfaceIndex> obsBvhs;
     std::vector<Vec3> prevBase;
     std::vector<double> prevLift;
     std::vector<double> lift;
+    std::vector<SkinBvh> skinBvhs;
+    std::vector<ObstacleGroups> obstacleGroups;
+    std::vector<ExtraCheck> extraChecks;
     std::uint64_t prevTopoHash = 0;
 
     static std::uint64_t hashTopo(const Mesh &m) {
@@ -523,11 +319,10 @@ struct SkinWorkspace {
         return h;
     }
 
-    //reset cached rays and history whenever base mesh topology changes
+    //reset history whenever base mesh topology changes
     void syncTopology(const Mesh &base) {
         std::uint64_t h = hashTopo(base);
         if (h != prevTopoHash) {
-            rays.clear();
             prevBase.clear();
             prevLift.clear();
             prevTopoHash = h;
@@ -576,14 +371,11 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
     ws.seedFromHistory(skin);
 
     std::vector<detail::SurfaceIndex> activeBvhs;
-    std::vector<Mesh> activeMeshes;
     std::vector<Box> activeBoxes;
     activeBvhs.reserve(ws.broad.activeObs.size());
-    activeMeshes.reserve(ws.broad.activeObs.size());
     activeBoxes.reserve(ws.broad.activeObs.size());
     for (int idx : ws.broad.activeObs) {
         activeBvhs.push_back(ws.obsBvhs[idx]);
-        activeMeshes.push_back(obstacles[idx]);
         Box box = meshBounds(obstacles[idx]);
         box.min().array() -= std::max(clearance, 0.0);
         box.max().array() += std::max(clearance, 0.0);
@@ -606,18 +398,35 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
 
     for (size_t i = 0; i < skin.vertices.size(); ++i) skin.vertices[i] += ws.lift[i] * skin.normals[i];
     detail::computeNormals(skin);
-    liftContactGrouped(skin, activeMeshes, clearance);
     ws.remember(baseFlesh);
     return skin;
 }
 
-//interactive Visual skin wrap: lift copies of flesh meshes over protruding bones and extra solids using SkinRays + ObstacleGroups
+//interactive visual skin wrap with sampled obstacle contacts
+Mesh visualBoneSurface(const Bone &bn) {
+    if (bn.isDot() || bn.mesh.faces.empty()) return {};
+
+    Mesh surface = bn.mesh;
+    surface.normals.clear();
+    double volume6 = 0.0;
+    const int nv = static_cast<int>(surface.vertices.size());
+    for (const auto &f : surface.faces) {
+        if (f[0] < 0 || f[1] < 0 || f[2] < 0 || f[0] >= nv || f[1] >= nv || f[2] >= nv) return {};
+        volume6 += surface.vertices[f[0]].dot(surface.vertices[f[1]].cross(surface.vertices[f[2]]));
+    }
+    if (!std::isfinite(volume6) || volume6 == 0.0) return {};
+    if (volume6 < 0.0) {
+        for (auto &f : surface.faces) std::swap(f[1], f[2]);
+    }
+    return surface;
+}
+
 SkinResult visualSkin(const SkinRequest &req) {
     SkinResult out;
     std::vector<Mesh> obstacles;
     std::vector<Mesh> boneSolids(req.bones.size());
     detail::parallelFor(static_cast<int>(req.bones.size()), [&](int i) {
-        boneSolids[i] = detail::solidSupport(req.bones[i]);
+        boneSolids[i] = visualBoneSurface(req.bones[i]);
     });
     for (auto &sol : boneSolids) {
         if (!sol.faces.empty()) obstacles.push_back(std::move(sol));
@@ -635,22 +444,28 @@ SkinResult visualSkin(const SkinRequest &req) {
         if (rr.mesh.faces.empty()) continue;
         gSkinWs.syncTopology(rr.mesh);
         Mesh lifted = liftSheet(rr.mesh, obstacles, req.clearance);
+        auto &obstacleGroups = gSkinWs.obstacleGroups;
+        obstacleGroups.resize(obstacles.size());
 
-        //fast second pass using SkinRays + ObstacleGroups to catch any remaining exposed obstacle points
+        //visual mode samples each local obstacle patch; Accurate mode still uses the full volume union below
         if (!obstacles.empty()) {
-            gSkinWs.rays.fill(lifted);
-            detail::SurfaceIndex skinBvh;
-            if (!detail::verifiedPose(lifted, skinBvh)) skinBvh = detail::SurfaceIndex(lifted);
+            auto bvhIt = std::find_if(gSkinWs.skinBvhs.begin(), gSkinWs.skinBvhs.end(), [&](const auto &entry) { return entry.region == rr.id; });
+            if (bvhIt == gSkinWs.skinBvhs.end()) {
+                gSkinWs.skinBvhs.push_back({rr.id, detail::SurfaceIndex(lifted)});
+                bvhIt = gSkinWs.skinBvhs.end() - 1;
+            } else if (!bvhIt->bvh.refit(lifted)) {
+                bvhIt->bvh = detail::SurfaceIndex(lifted);
+            }
+            detail::SurfaceIndex &skinBvh = bvhIt->bvh;
             std::vector<std::vector<double>> byObstacle(obstacles.size(), std::vector<double>(lifted.vertices.size(), 0.0));
 
             detail::parallelFor(static_cast<int>(obstacles.size()), [&](int oi) {
                 const auto &obs = obstacles[oi];
                 auto &extra = byObstacle[oi];
-                ObstacleGroups og;
-                og.build(obs);
-                auto pts = og.exposed(obs, gSkinWs.rays, skinBvh, req.clearance);
-                for (const auto &pt : pts) {
-                    detail::ContactHit hit = skinBvh.queryContact(pt);
+                auto &og = obstacleGroups[oi];
+                if (og.order.size() != obs.vertices.size()) og.build(obs);
+                auto hits = og.contacts(obs, skinBvh, req.clearance);
+                for (const auto &hit : hits) {
                     double protrude = hit.signedDist + req.clearance;
                     if (protrude <= 0.0 || hit.face < 0) continue;
                     const Face &f = lifted.faces[hit.face];
@@ -752,9 +567,46 @@ SkinResult wrapSkin(const SkinRequest &req) {
     std::unordered_set<Id> regionIds;
     for (const auto &rr : req.flesh) regionIds.insert(rr.id);
     std::vector<unsigned char> invalidExtra(req.extraSolids.size(), 0);
+    auto &extraChecks = gSkinWs.extraChecks;
+    extraChecks.resize(req.extraSolids.size());
     detail::parallelFor(static_cast<int>(req.extraSolids.size()), [&](int i) {
         const auto &ex = req.extraSolids[i];
-        if (!ex.mesh.faces.empty()) invalidExtra[i] = !detail::checkMesh(ex.mesh).ok;
+        if (ex.mesh.faces.empty()) return;
+
+        auto &cached = extraChecks[i];
+        bool sameTopology = cached.ready && cached.vertexCount == ex.mesh.vertices.size() && cached.faces == ex.mesh.faces;
+        if (!sameTopology) {
+            bool valid = detail::checkMesh(ex.mesh).ok;
+            if (valid) {
+                cached.faces = ex.mesh.faces;
+                cached.vertexCount = ex.mesh.vertices.size();
+                cached.ready = true;
+            } else {
+                cached.ready = false;
+            }
+            invalidExtra[i] = !valid;
+            return;
+        }
+
+        const Mesh &mesh = ex.mesh;
+        bool valid = true;
+        for (const auto &v : mesh.vertices) {
+            if (!v.allFinite()) { valid = false; break; }
+        }
+        double volume6 = 0.0;
+        if (valid) {
+            for (const auto &f : mesh.faces) {
+                const Vec3 &a = mesh.vertices[f[0]];
+                const Vec3 &b = mesh.vertices[f[1]];
+                const Vec3 &c = mesh.vertices[f[2]];
+                if ((b - a).cross(c - a).squaredNorm() <= 1e-30) {
+                    valid = false;
+                    break;
+                }
+                volume6 += a.dot(b.cross(c));
+            }
+        }
+        invalidExtra[i] = !valid || !(volume6 > 0.0);
     });
     for (size_t i = 0; i < req.extraSolids.size(); ++i) {
         const auto &ex = req.extraSolids[i];
