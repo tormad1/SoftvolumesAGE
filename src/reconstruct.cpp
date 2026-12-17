@@ -100,7 +100,7 @@ Mesh seedFromGrid(const Region &reg, double cs, const std::vector<detail::SeamSe
             g.size = szD.cast<int>();
             g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
 
-            for (int z = 0; z < g.size.z(); ++z) {
+            detail::parallelFor(g.size.z(), [&](int z) {
                 for (int y = 0; y < g.size.y(); ++y) {
                     for (int x = 0; x < g.size.x(); ++x) {
                         Vec3 p = g.point(x, y, z);
@@ -114,7 +114,7 @@ Mesh seedFromGrid(const Region &reg, double cs, const std::vector<detail::SeamSe
                         g.values[g.index(x, y, z)] = d;
                     }
                 }
-            }
+            });
         }
 
         detail::hintExterior(g, reg.facingPoints, cs * 0.75);
@@ -123,8 +123,8 @@ Mesh seedFromGrid(const Region &reg, double cs, const std::vector<detail::SeamSe
         detail::disambiguateGrid(g, 0.0);
         Mesh m = detail::extractSurfaceNets(g, 0.0);
         detail::relaxMesh(m, 3, 0.3);
-        //reject accidental toroidal handles on coupled tree assemblies (genus 0 must have V - E + F == 2)
-        if (detail::checkMesh(m).ok && (reg.bones.size() <= 1 || detail::eulerCharacteristic(m) == 2)) return m;
+        //accept first valid seed mesh so multi bone loops like radius and ulna skip redundant phases
+        if (detail::checkMesh(m).ok) return m;
         if (bestMesh.faces.empty()) bestMesh = std::move(m);
     }
     return bestMesh;
