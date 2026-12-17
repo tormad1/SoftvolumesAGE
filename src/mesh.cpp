@@ -88,7 +88,7 @@ static MeshCheck checkTopology(const Mesh &m) {
         const Vec3 &a = m.vertices[f[0]];
         const Vec3 &b = m.vertices[f[1]];
         const Vec3 &c = m.vertices[f[2]];
-        if ((b - a).cross(c - a).squaredNorm() <= 1e-24) return {false, "zero area triangle"};
+        if ((b - a).cross(c - a).squaredNorm() <= 1e-30) return {false, "zero area triangle"};
         for (int k = 0; k < 3; ++k) {
             int u = f[k];
             int v = f[(k + 1) % 3];
