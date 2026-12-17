@@ -334,43 +334,60 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
 
         detail::parallelFor(static_cast<int>(plan.slices.size()), [&](int si) {
             for (int i = plan.slices[si].begin; i < plan.slices[si].end; ++i) {
-                auto refPts = impl->collectSamples(impl->refReq.regions[i]);
-                auto curPts = impl->collectSamples(grouped.regions[i]);
-                Mesh carried = isLive ? impl->motions[i].moveLive(impl->refRes.regions[i].mesh, curPts) : impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
+                //fast rigid bypass per region so single bone fingers curl cleanly at any angle without shear
+                auto refAll = impl->allPosePoints(impl->refReq.regions[i]);
+                auto curAll = impl->allPosePoints(grouped.regions[i]);
                 Mesh solved;
-                if (isLive) {
-                    solved = std::move(carried);
-                    detail::clipSurfaceToBones(solved, grouped.regions[i], grouped.settings.cellSize * 0.1, &impl->boundContacts[i].boneBvhs);
-                    detail::SurfaceIndex liveBvh(solved);
-                    std::vector<detail::ShellContact> contacts;
-                    for (const auto &pt : grouped.regions[i].points) {
-                        bool hardPin = pt.tightness >= 1.0 - 1e-6;
-                        if (pt.tightness <= 1e-6 && !liveBvh.empty() && liveBvh.signedDistance(pt.position) <= 0.0) continue;
-                        int best = -1;
-                        double bestD2 = std::numeric_limits<double>::infinity();
-                        for (int vi = 0; vi < static_cast<int>(solved.vertices.size()); ++vi) {
-                            double d2 = (solved.vertices[vi] - pt.position).squaredNorm();
-                            if (d2 < bestD2) { bestD2 = d2; best = vi; }
-                        }
-                        if (best >= 0) {
-                            Vec3 n = (best < static_cast<int>(solved.normals.size()) && solved.normals[best].norm() > 1e-9) ? solved.normals[best] : Vec3(0.0, 1.0, 0.0);
-                            if (!hardPin && !liveBvh.empty()) {
-                                detail::ClosestHit hit = liveBvh.query(pt.position);
-                                Vec3 outDir = pt.position - hit.pt;
-                                if (outDir.norm() > 1e-9 && liveBvh.signedDistance(pt.position) > 0.0) n = outDir.normalized();
-                            }
-                            contacts.push_back({best, pt.position, n, hardPin});
-                        }
+                bool didRigid = false;
+                if (refAll.size() == curAll.size() && !refAll.empty() && std::abs(grouped.regions[i].targetVolume - impl->refReq.regions[i].targetVolume) <= 1e-12) {
+                    detail::RigidMotion rm = detail::fitRigidMotion(refAll, curAll);
+                    double maxErr = 0.0;
+                    for (size_t k = 0; k < refAll.size(); ++k) maxErr = std::max(maxErr, (rm.apply(refAll[k]) - curAll[k]).norm());
+                    if (maxErr <= 1e-5) {
+                        solved = impl->refRes.regions[i].mesh;
+                        for (auto &v : solved.vertices) v = rm.apply(v);
+                        for (auto &n : solved.normals) n = rm.rotation * n;
+                        didRigid = true;
                     }
-                    impl->liveStresses[i].evaluate(solved);
-                    detail::advanceLive(solved, impl->liveMetrics[i], contacts, grouped.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
-                    detail::finishSurface(solved, impl->refRes.regions[i].mesh.normals, &impl->liveStates[i]);
-                } else {
-                    if (isAdaptive) detail::clipSurfaceToBones(carried, grouped.regions[i], grouped.settings.cellSize * 0.15, &impl->boundContacts[i].boneBvhs);
-                    solved = detail::solveVolumeShell(grouped.regions[i], carried, grouped.regions[i].targetVolume, budget, {}, false, 0.0, grouped.settings.volume, grouped.settings.stressReference);
-                    if (isAdaptive) {
-                        std::vector<detail::ShellContact> localContacts;
-                        detail::projectLocalContacts(solved, localContacts, grouped.regions[i].targetVolume, 4);
+                }
+                if (!didRigid) {
+                    auto refPts = impl->collectSamples(impl->refReq.regions[i]);
+                    auto curPts = impl->collectSamples(grouped.regions[i]);
+                    Mesh carried = isLive ? impl->motions[i].moveLive(impl->refRes.regions[i].mesh, curPts) : impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
+                    if (isLive) {
+                        solved = std::move(carried);
+                        detail::clipSurfaceToBones(solved, grouped.regions[i], grouped.settings.cellSize * 0.1, &impl->boundContacts[i].boneBvhs);
+                        detail::SurfaceIndex liveBvh(solved);
+                        std::vector<detail::ShellContact> contacts;
+                        for (const auto &pt : grouped.regions[i].points) {
+                            bool hardPin = pt.tightness >= 1.0 - 1e-6;
+                            if (pt.tightness <= 1e-6 && !liveBvh.empty() && liveBvh.signedDistance(pt.position) <= 0.0) continue;
+                            int best = -1;
+                            double bestD2 = std::numeric_limits<double>::infinity();
+                            for (int vi = 0; vi < static_cast<int>(solved.vertices.size()); ++vi) {
+                                double d2 = (solved.vertices[vi] - pt.position).squaredNorm();
+                                if (d2 < bestD2) { bestD2 = d2; best = vi; }
+                            }
+                            if (best >= 0) {
+                                Vec3 n = (best < static_cast<int>(solved.normals.size()) && solved.normals[best].norm() > 1e-9) ? solved.normals[best] : Vec3(0.0, 1.0, 0.0);
+                                if (!hardPin && !liveBvh.empty()) {
+                                    detail::ClosestHit hit = liveBvh.query(pt.position);
+                                    Vec3 outDir = pt.position - hit.pt;
+                                    if (outDir.norm() > 1e-9 && liveBvh.signedDistance(pt.position) > 0.0) n = outDir.normalized();
+                                }
+                                contacts.push_back({best, pt.position, n, hardPin});
+                            }
+                        }
+                        impl->liveStresses[i].evaluate(solved);
+                        detail::advanceLive(solved, impl->liveMetrics[i], contacts, grouped.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
+                        detail::finishSurface(solved, impl->refRes.regions[i].mesh.normals, &impl->liveStates[i]);
+                    } else {
+                        if (isAdaptive) detail::clipSurfaceToBones(carried, grouped.regions[i], grouped.settings.cellSize * 0.15, &impl->boundContacts[i].boneBvhs);
+                        solved = detail::solveVolumeShell(grouped.regions[i], carried, grouped.regions[i].targetVolume, budget, {}, false, 0.0, grouped.settings.volume, grouped.settings.stressReference);
+                        if (isAdaptive) {
+                            std::vector<detail::ShellContact> localContacts;
+                            detail::projectLocalContacts(solved, localContacts, grouped.regions[i].targetVolume, 4);
+                        }
                     }
                 }
                 if (!isPreview && !isLive && !detail::checkMesh(solved).ok) folded[i] = 1;
