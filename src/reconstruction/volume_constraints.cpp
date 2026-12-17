@@ -95,6 +95,14 @@ double projectVolumeContacts(Mesh &m, const std::vector<ShellContact> &contacts,
         if (g2 <= 1e-18) break;
 
         double lam = 0.85 * err / g2;
+        double maxStep = 0.0;
+        for (int i = 0; i < nv; ++i) {
+            if (!fixed[i]) maxStep = std::max(maxStep, std::abs(lam) * grad[i].norm());
+        }
+        double charLen = std::cbrt(std::max(targetVol, 1e-9));
+        double stepLim = std::max(0.15 * charLen, 1e-4);
+        double scale = (maxStep > stepLim) ? (stepLim / maxStep) : 1.0;
+        lam *= scale;
         lastPressure = lam;
         for (int i = 0; i < nv; ++i) {
             if (!fixed[i]) m.vertices[i] += lam * grad[i];
@@ -197,7 +205,7 @@ double projectFactoredContacts(Mesh &m, const PoseFactors &factors, const std::v
         }
         for (int vi = 0; vi < nv; ++vi) maxStep = std::max(maxStep, delta[vi].norm());
         double charLen = std::cbrt(std::max(targetVol, 1e-6));
-        double stepLim = std::max(0.15 * charLen, 0.02);
+        double stepLim = std::max(0.15 * charLen, 1e-4);
         double scale = (maxStep > stepLim) ? (stepLim / maxStep) : 1.0;
 
         for (int vi = 0; vi < nv; ++vi) m.vertices[vi] += scale * delta[vi];
