@@ -249,8 +249,18 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
     for (const auto &fp : freePts) grow(fp);
     for (const auto &s : seams) { grow(s.anchor); grow(s.site); }
 
+    double boneVol = 0.0;
+    double boneArea = 0.0;
+    for (const auto &bn : reg.bones) {
+        if (!bn.isDot() && !bn.mesh.faces.empty()) {
+            boneVol += enclosedVolume(bn.mesh);
+            for (const auto &f : bn.mesh.faces) boneArea += 0.5 * (bn.mesh.vertices[f[1]] - bn.mesh.vertices[f[0]]).cross(bn.mesh.vertices[f[2]] - bn.mesh.vertices[f[0]]).norm();
+        }
+    }
+    double estThick = (boneArea > 1e-6 && reg.targetVolume > boneVol) ? (reg.targetVolume - boneVol) / boneArea : cs * 1.4;
     double rad = std::max(cs * 1.4, 1e-4);
-    double pad = rad + cs * 3.0;
+    double spreadRad = std::clamp(std::max(rad, 0.85 * estThick), cs * 1.1, cs * 2.2);
+    double pad = std::max(rad, spreadRad) + cs * 3.0;
     lo.array() -= pad;
     hi.array() += pad;
 
@@ -296,7 +306,7 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
                 for (const auto &s : seams) seamD = std::min(seamD, pointSegmentDist(p, s.anchor, s.site) - rad * 0.75);
 
                 double d = std::min(d1, seamD);
-                d = std::min(d, spreadControls(p, freePts, freeAnchors, rad));
+                d = std::min(d, spreadControls(p, freePts, freeAnchors, spreadRad));
 
                 //voronoi bisector barrier keeps competing unjoined bones from webbing together
                 //https://en.wikipedia.org/wiki/Voronoi_diagram
