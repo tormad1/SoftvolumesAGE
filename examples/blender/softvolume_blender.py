@@ -149,6 +149,11 @@ def destroy_solver():
 
 #convert an evaluated blender mesh object in world space into ctypes SoftVolumeVec3 and SoftVolumeFace arrays
 def read_blender_mesh(obj, depsgraph):
+    va, fa, am, _, _ = _read_blender_mesh_bounds(obj, depsgraph)
+    return va, fa, am
+
+
+def _read_blender_mesh_bounds(obj, depsgraph):
     ev = obj.evaluated_get(depsgraph)
     me = ev.to_mesh()
     mw = ev.matrix_world
@@ -158,13 +163,31 @@ def read_blender_mesh(obj, depsgraph):
         nf = len(me.loop_triangles)
         v_arr = (SoftVolumeVec3 * nv)()
         f_arr = (SoftVolumeFace * nf)()
+        sx = sy = sz = 0.0
+        lo = [1e30, 1e30, 1e30]
+        hi = [-1e30, -1e30, -1e30]
         #fixed missing matrix_world transform so moving bones in blender updates SoftVolume
         for i, v in enumerate(me.vertices):
             w = mw @ v.co
             v_arr[i] = SoftVolumeVec3(w.x, w.y, w.z)
+            sx += w.x; sy += w.y; sz += w.z
+            if w.x < lo[0]: lo[0] = w.x
+            if w.y < lo[1]: lo[1] = w.y
+            if w.z < lo[2]: lo[2] = w.z
+            if w.x > hi[0]: hi[0] = w.x
+            if w.y > hi[1]: hi[1] = w.y
+            if w.z > hi[2]: hi[2] = w.z
         for i, tri in enumerate(me.loop_triangles):
             f_arr[i] = SoftVolumeFace(tri.vertices[0], tri.vertices[1], tri.vertices[2])
-        return v_arr, f_arr, SoftVolumeMesh(v_arr, f_arr, nv, nf)
+        if nv > 0:
+            import mathutils
+            ctr = mathutils.Vector((sx / nv, sy / nv, sz / nv))
+            vol = max((hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]), 1e-5)
+        else:
+            import mathutils
+            ctr = mw.translation.copy()
+            vol = 1e-5
+        return v_arr, f_arr, SoftVolumeMesh(v_arr, f_arr, nv, nf), ctr, vol
     finally:
         ev.to_mesh_clear()
 
@@ -250,11 +273,19 @@ def get_points_collection(scene):
     return col
 
 
+def world_bound_center(obj):
+    import mathutils
+    if hasattr(obj, "bound_box") and len(obj.bound_box) == 8:
+        c = sum((obj.matrix_world @ mathutils.Vector(pt) for pt in obj.bound_box), mathutils.Vector()) * 0.125
+        return c
+    return obj.matrix_world.translation.copy()
+
+
 def nearest_bone_object(scene, world_pos):
     bones = [o for o in scene.objects if o.type == "MESH" and o.get("softvolume_role") == "bone"]
     if not bones:
         return None
-    return min(bones, key=lambda b: (b.matrix_world.translation - world_pos).length_squared)
+    return min(bones, key=lambda b: (world_bound_center(b) - world_pos).length_squared)
 
 
 def parent_keep_world(child_obj, parent_obj):
@@ -264,6 +295,7 @@ def parent_keep_world(child_obj, parent_obj):
     #flush depsgraph so freshly set location/rotation becomes matrix_world before parenting
     bpy.context.view_layer.update()
     mw = child_obj.matrix_world.copy()
+    child_obj.parent_type = "OBJECT"
     child_obj.parent = parent_obj
     child_obj.matrix_parent_inverse = parent_obj.matrix_world.inverted()
     child_obj.matrix_world = mw
@@ -334,26 +366,51 @@ def solve_scene(scene, live_override=False, depsgraph=None):
 
     keep = []
     bone_index_by_name = {o.name: i for i, o in enumerate(bone_objs)}
+    bone_by_arm_bone = {}
+    for i, obj in enumerate(bone_objs):
+        if obj.parent is not None and obj.parent.type == "ARMATURE" and obj.parent_type == "BONE" and obj.parent_bone:
+            bone_by_arm_bone[(obj.parent.name, obj.parent_bone)] = i
+        for mod in getattr(obj, "modifiers", []):
+            if mod.type == "ARMATURE" and mod.object is not None and len(obj.vertex_groups) == 1:
+                bone_by_arm_bone.setdefault((mod.object.name, obj.vertex_groups[0].name), i)
+
     bone_meshes = []
     bone_centers = []
     bone_bboxes = []
+    bone_world_verts = []
     for i, obj in enumerate(bone_objs):
-        va, fa, am = read_blender_mesh(obj, deps)
+        va, fa, am, ctr, bvol = _read_blender_mesh_bounds(obj, deps)
         keep.extend([va, fa])
         bone_meshes.append(am)
-        bone_centers.append(obj.matrix_world.translation.copy())
-        dims = obj.dimensions
-        bone_bboxes.append(max(dims.x * dims.y * dims.z, 1e-5))
+        bone_centers.append(ctr)
+        bone_bboxes.append(bvol)
+        bone_world_verts.append((va, am.vertex_count))
 
-    #assign each point to its parent bone if tagged as bone, otherwise nearest bone
+    #assign each point to its parent bone mesh, shared armature bone, or nearest evaluated bone vertex
     pt_id_by_name = {o.name: 100 + i for i, o in enumerate(pt_objs)}
     pt_bone_slot = []
     for obj in pt_objs:
         if obj.parent is not None and obj.parent.name in bone_index_by_name:
             pt_bone_slot.append(bone_index_by_name[obj.parent.name])
+        elif obj.parent is not None and obj.parent.type == "ARMATURE" and obj.parent_type == "BONE" and (obj.parent.name, obj.parent_bone) in bone_by_arm_bone:
+            pt_bone_slot.append(bone_by_arm_bone[(obj.parent.name, obj.parent_bone)])
         else:
             w = obj.matrix_world.translation
-            best_b = min(range(len(bone_objs)), key=lambda bi: (bone_centers[bi] - w).length_squared)
+            best_b = 0
+            best_d2 = 1e30
+            for bi, (va, nverts) in enumerate(bone_world_verts):
+                if nverts == 0:
+                    d2 = (bone_centers[bi] - w).length_squared
+                    if d2 < best_d2:
+                        best_d2 = d2; best_b = bi
+                else:
+                    step = max(1, nverts // 64)
+                    for vi in range(0, nverts, step):
+                        v = va[vi]
+                        dx = v.x - w.x; dy = v.y - w.y; dz = v.z - w.z
+                        d2 = dx * dx + dy * dy + dz * dz
+                        if d2 < best_d2:
+                            best_d2 = d2; best_b = bi
             pt_bone_slot.append(best_b)
 
     #collect coupled point pairs across bones
@@ -771,7 +828,8 @@ try:
                     op = trow.operator("softvolume.set_tightness", text=f"{tv:g}")
                     op.value = tv
                 if act.parent is not None:
-                    box.label(text=f"Attached Bone: {act.parent.name}", icon="CONSTRAINT_BONE")
+                    bname = f"{act.parent.name} [{act.parent_bone}]" if act.parent_type == "BONE" else act.parent.name
+                    box.label(text=f"Attached Bone: {bname}", icon="CONSTRAINT_BONE")
                 partner = act.get("softvolume_coupled_to", "")
                 if partner:
                     box.label(text=f"Coupled To: {partner}", icon="LINKED")
@@ -831,13 +889,26 @@ try:
     _busy = False
 
     @persistent
+    def on_frame_change(scene, depsgraph=None):
+        global _busy
+        if _busy or not hasattr(scene, "softvolume_props") or not scene.softvolume_props.live_update:
+            return
+        _busy = True
+        try:
+            solve_scene(scene, live_override=(_solver is not None), depsgraph=depsgraph)
+        except Exception as exc:
+            scene.softvolume_props.last_status = str(exc)
+        finally:
+            _busy = False
+
+    @persistent
     def on_live_tick(scene, depsgraph=None):
         global _busy
         if _busy or not hasattr(scene, "softvolume_props") or not scene.softvolume_props.live_update:
             return
         #ignore depsgraph pings triggered by our own SoftVolume_Flesh / SoftVolume_Skin writes
         if depsgraph is not None:
-            touched = any(isinstance(u.id, bpy.types.Object) and (u.id.get("softvolume_role") in ("bone", "point", "muscle") or u.id.type == "ARMATURE") for u in depsgraph.updates)
+            touched = any((isinstance(u.id, bpy.types.Object) and (u.id.get("softvolume_role") in ("bone", "point", "muscle") or u.id.type == "ARMATURE")) or isinstance(u.id, bpy.types.Armature) for u in depsgraph.updates)
             if not touched:
                 return
         _busy = True
@@ -870,15 +941,15 @@ try:
             bpy.utils.register_class(cls)
         bpy.types.Scene.softvolume_props = bpy.props.PointerProperty(type=SOFTVOLUME_Props)
         bpy.types.Object.softvolume_tightness = FloatProperty(name="Point Tightness", default=0.0, min=0.0, max=1.0, update=_on_point_tightness_changed)
-        bpy.app.handlers.frame_change_post.append(on_live_tick)
+        bpy.app.handlers.frame_change_post.append(on_frame_change)
         bpy.app.handlers.depsgraph_update_post.append(on_live_tick)
         bpy.app.handlers.load_post.append(on_load_post)
 
     def unregister():
         if on_load_post in bpy.app.handlers.load_post:
             bpy.app.handlers.load_post.remove(on_load_post)
-        if on_live_tick in bpy.app.handlers.frame_change_post:
-            bpy.app.handlers.frame_change_post.remove(on_live_tick)
+        if on_frame_change in bpy.app.handlers.frame_change_post:
+            bpy.app.handlers.frame_change_post.remove(on_frame_change)
         if on_live_tick in bpy.app.handlers.depsgraph_update_post:
             bpy.app.handlers.depsgraph_update_post.remove(on_live_tick)
         destroy_solver()
