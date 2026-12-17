@@ -368,9 +368,11 @@ def solve_scene(scene, live_override=False, depsgraph=None):
                 seen_pairs.add((a, b))
                 coupling_pairs.append((a, b))
 
-    use_modular = len(bone_objs) > 1 and len(coupling_pairs) > 0
+    use_modular = len(bone_objs) > 1
     if use_modular:
-        total_box = sum(bone_bboxes)
+        weights = [float(b_obj.get("softvolume_weight", 0.0)) for b_obj in bone_objs]
+        use_weights = all(w > 0.0 for w in weights)
+        total_w = sum(weights) if use_weights else sum(bone_bboxes)
         regs_arr = (SoftVolumeRegion * len(bone_objs))()
         for bi, b_obj in enumerate(bone_objs):
             b_single = (SoftVolumeBone * 1)(SoftVolumeBone(bi + 1, bone_meshes[bi]))
@@ -385,10 +387,13 @@ def solve_scene(scene, live_override=False, depsgraph=None):
                 tight = float(po.get("softvolume_tightness", getattr(po, "softvolume_tightness", 0.0)))
                 p_arr[k] = SoftVolumePoint(100 + pi, bi + 1, SoftVolumeVec3(w.x, w.y, w.z), max(0.0, min(1.0, tight)), 0, SoftVolumeVec3(1.0, 0.0, 0.0))
             custom_v = float(b_obj.get("softvolume_volume", 0.0))
-            reg_vol = custom_v if custom_v > 0.0 else props.target_volume * (bone_bboxes[bi] / total_box)
+            share = (weights[bi] / total_w) if use_weights else (bone_bboxes[bi] / total_w)
+            reg_vol = custom_v if custom_v > 0.0 else props.target_volume * share
             regs_arr[bi] = SoftVolumeRegion(bi + 1, 1, reg_vol, props.locality, b_single, 1, p_arr, len(owned))
-        coup_arr = (SoftVolumeCoupling * len(coupling_pairs))(*[SoftVolumeCoupling(a, b) for a, b in coupling_pairs])
-        keep.extend([regs_arr, coup_arr])
+        coup_arr = (SoftVolumeCoupling * len(coupling_pairs))(*[SoftVolumeCoupling(a, b) for a, b in coupling_pairs]) if coupling_pairs else None
+        if coup_arr is not None:
+            keep.append(coup_arr)
+        keep.append(regs_arr)
         reg_ptr = regs_arr
         reg_cnt = len(bone_objs)
         coup_cnt = len(coupling_pairs)
