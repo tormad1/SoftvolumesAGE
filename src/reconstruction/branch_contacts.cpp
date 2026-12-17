@@ -141,7 +141,7 @@ void seedControlSpans(Grid &g, const Region &reg, double cs) {
     const int ny = g.size.y();
     const int nz = g.size.z();
     const double invC = 1.0 / std::max(cs, 1e-12);
-    const double rad = cs * 1.1;
+    const double rad = cs * 1.25;
 
     for (const auto &pt : reg.points) {
         Vec3 rel = (pt.position - g.origin) * invC;
