@@ -451,6 +451,7 @@ def solve_scene(scene, live_override=False, depsgraph=None):
 
 try:
     import bpy
+    from bpy.app.handlers import persistent
     from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
     def _on_point_tightness_changed(self, context):
@@ -735,6 +736,7 @@ try:
     _CLASSES = [SOFTVOLUME_Props, SOFTVOLUME_OT_tag_role, SOFTVOLUME_OT_add_point, SOFTVOLUME_OT_auto_surround, SOFTVOLUME_OT_clear_zero, SOFTVOLUME_OT_couple_points, SOFTVOLUME_OT_solve, SOFTVOLUME_OT_reset, SOFTVOLUME_PT_panel]
     _busy = False
 
+    @persistent
     def on_live_tick(scene, depsgraph=None):
         global _busy
         if _busy or not hasattr(scene, "softvolume_props") or not scene.softvolume_props.live_update:
@@ -746,11 +748,28 @@ try:
                 return
         _busy = True
         try:
-            solve_scene(scene, live_override=True, depsgraph=depsgraph)
+            solve_scene(scene, live_override=(_solver is not None), depsgraph=depsgraph)
         except Exception as exc:
             scene.softvolume_props.last_status = str(exc)
         finally:
             _busy = False
+
+    def _warmup_on_open():
+        scn = bpy.context.scene
+        if scn is not None and hasattr(scn, "softvolume_props") and scn.softvolume_props.live_update:
+            if any(o.type == "MESH" and o.get("softvolume_role") == "bone" for o in scn.objects):
+                try:
+                    solve_scene(scn, live_override=False)
+                except Exception:
+                    pass
+        return None
+
+    @persistent
+    def on_load_post(_dummy):
+        destroy_solver()
+        scn = bpy.context.scene
+        if scn is not None and hasattr(scn, "softvolume_props") and scn.softvolume_props.live_update:
+            bpy.app.timers.register(_warmup_on_open, first_interval=0.05)
 
     def register():
         for cls in _CLASSES:
@@ -759,8 +778,11 @@ try:
         bpy.types.Object.softvolume_tightness = FloatProperty(name="Point Tightness", default=0.0, min=0.0, max=1.0, update=_on_point_tightness_changed)
         bpy.app.handlers.frame_change_post.append(on_live_tick)
         bpy.app.handlers.depsgraph_update_post.append(on_live_tick)
+        bpy.app.handlers.load_post.append(on_load_post)
 
     def unregister():
+        if on_load_post in bpy.app.handlers.load_post:
+            bpy.app.handlers.load_post.remove(on_load_post)
         if on_live_tick in bpy.app.handlers.frame_change_post:
             bpy.app.handlers.frame_change_post.remove(on_live_tick)
         if on_live_tick in bpy.app.handlers.depsgraph_update_post:
