@@ -119,7 +119,7 @@ Mesh seedFromGrid(const Region &reg, double cs, const std::vector<detail::SeamSe
 
         detail::hintExterior(g, reg.facingPoints, cs * 0.75);
         detail::fillInterior(g);
-        detail::smoothGrid(g, 1);
+        detail::smoothGrid(g, cs < 0.02 ? 2 : 1);
         detail::disambiguateGrid(g, 0.0);
         Mesh m = detail::extractSurfaceNets(g, 0.0);
         detail::relaxMesh(m, 3, 0.3);
