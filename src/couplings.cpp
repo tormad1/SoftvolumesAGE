@@ -1,6 +1,7 @@
 #include <softvolume/couplings.hpp>
 #include "internal.hpp"
 #include "grid_budget.hpp"
+#include "lanes.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -273,7 +274,7 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
     for (const auto &fp : freePts) freeAnchors.push_back(gs.closest(fp));
 
     const double barrier = 0.6 * cs;
-    for (int z = 0; z < g.size.z(); ++z) {
+    parallelFor(g.size.z(), [&](int z) {
         for (int y = 0; y < g.size.y(); ++y) {
             for (int x = 0; x < g.size.x(); ++x) {
                 Vec3 p = g.point(x, y, z);
@@ -310,7 +311,7 @@ Grid sampleAssembly(const Region &reg, const std::vector<SeamSegment> &seams, do
                 }
             }
         }
-    }
+    });
     return g;
 }
 
