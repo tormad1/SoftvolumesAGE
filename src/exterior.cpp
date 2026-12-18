@@ -264,7 +264,7 @@ struct ObstacleGroups {
     std::vector<Block> blocks;
 
     void partition(const std::vector<Vec3> &verts, int lo, int hi) {
-        if (hi - lo <= 16) {
+        if (hi - lo <= 4) {
             blocks.push_back({lo, hi});
             return;
         }
@@ -287,22 +287,28 @@ struct ObstacleGroups {
         if (!order.empty()) partition(obs.vertices, 0, static_cast<int>(order.size()));
     }
 
-    std::vector<detail::ContactHit> contacts(const Mesh &obs, const detail::SurfaceIndex &skinBvh, const Box &skinBox, double clearance) const {
+    std::vector<detail::ContactHit> contacts(const Mesh &obs, const detail::SurfaceIndex &skinBvh, const Box &skinBox, double clearance, double &weightOut) const {
         std::vector<detail::ContactHit> out;
-        bool touchesInterior = false;
+        weightOut = 0.0;
+        double minSd = 1e30;
         for (const auto &blk : blocks) {
-            const int sample = (blk.start + blk.end - 1) / 2;
-            const Vec3 &p = obs.vertices[order[sample]];
-            //ignore obstacle patches belonging to another limb segment outside this region's skin box
-            if (!skinBox.contains(p)) continue;
-            detail::ContactHit hit = skinBvh.queryContact(p);
-            if (hit.face >= 0) {
-                if (hit.signedDist <= 0.001) touchesInterior = true;
-                if (hit.signedDist + clearance > 0.0) out.push_back(std::move(hit));
+            const int mid = (blk.start + blk.end - 1) / 2;
+            const int probes[3] = {blk.start, mid, blk.end - 1};
+            for (int k = 0; k < 3; ++k) {
+                if (k > 0 && probes[k] == probes[k - 1]) continue;
+                const Vec3 &p = obs.vertices[order[probes[k]]];
+                //ignore obstacle patches belonging to another limb segment outside this region's skin box
+                if (!skinBox.contains(p)) continue;
+                detail::ContactHit hit = skinBvh.queryContact(p);
+                if (hit.face >= 0) {
+                    minSd = std::min(minSd, hit.signedDist);
+                    if (hit.signedDist + clearance > 0.0) out.push_back(std::move(hit));
+                }
             }
         }
-        //skip adjacent separate bones or solids across an air gap that never penetrate this flesh shell
-        if (!touchesInterior) out.clear();
+        //only react when the obstacle penetrates inside or grazes within 0.5mm of this flesh shell
+        weightOut = std::clamp((0.0005 - minSd) / 0.0020, 0.0, 1.0);
+        if (weightOut <= 0.0) out.clear();
         return out;
     }
 };
@@ -508,9 +514,10 @@ SkinResult visualSkin(const SkinRequest &req) {
                 auto &extra = byObstacle[oi];
                 auto &og = obstacleGroups[oi];
                 if (og.order.size() != obs.vertices.size()) og.build(obs);
-                auto hits = og.contacts(obs, skinBvh, skinBox, req.clearance);
+                double contactScale = 1.0;
+                auto hits = og.contacts(obs, skinBvh, skinBox, req.clearance, contactScale);
                 for (const auto &hit : hits) {
-                    double protrude = hit.signedDist + req.clearance;
+                    double protrude = (hit.signedDist + req.clearance) * contactScale;
                     if (protrude <= 0.0 || hit.face < 0) continue;
                     const Face &f = lifted.faces[hit.face];
                     double wSum = std::max(hit.bary.squaredNorm(), 1e-6);
