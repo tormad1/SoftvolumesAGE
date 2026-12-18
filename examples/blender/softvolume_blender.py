@@ -296,7 +296,7 @@ def _smooth_frame_mesh(name, surf, bone_clouds, scene, alpha, apply_smooth):
 
 
 #create or update a blender mesh object from a SoftVolumeSurface output buffer
-def write_blender_mesh(name, surf, collection):
+def write_blender_mesh(name, surf, collection, override_verts=None):
     import bpy
     nv = surf.mesh.vertex_count
     nf = surf.mesh.face_count
@@ -313,18 +313,24 @@ def write_blender_mesh(name, surf, collection):
 
     #fast in place vertex update when live topology did not change
     if len(me.vertices) == nv and len(me.polygons) == nf:
-        flat = [0.0] * (nv * 3)
-        for i in range(nv):
-            p = surf.mesh.vertices[i]
-            j = i * 3
-            flat[j] = p.x
-            flat[j + 1] = p.y
-            flat[j + 2] = p.z
-        me.vertices.foreach_set("co", flat)
+        if override_verts is not None:
+            me.vertices.foreach_set("co", override_verts.ravel().tolist())
+        else:
+            flat = [0.0] * (nv * 3)
+            for i in range(nv):
+                p = surf.mesh.vertices[i]
+                j = i * 3
+                flat[j] = p.x
+                flat[j + 1] = p.y
+                flat[j + 2] = p.z
+            me.vertices.foreach_set("co", flat)
         me.update()
         return obj
 
-    verts = [(surf.mesh.vertices[i].x, surf.mesh.vertices[i].y, surf.mesh.vertices[i].z) for i in range(nv)]
+    if override_verts is not None:
+        verts = override_verts.tolist()
+    else:
+        verts = [(surf.mesh.vertices[i].x, surf.mesh.vertices[i].y, surf.mesh.vertices[i].z) for i in range(nv)]
     faces = [(surf.mesh.faces[i].a, surf.mesh.faces[i].b, surf.mesh.faces[i].c) for i in range(nf)]
     me.clear_geometry()
     me.from_pydata(verts, [], faces)
