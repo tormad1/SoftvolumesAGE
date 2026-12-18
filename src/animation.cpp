@@ -239,7 +239,7 @@ struct PoseSolver::Impl {
             std::vector<double> scales;
             auto samples = collectSamples(refReq.regions[i], &scales);
             motions[i].bind(refRes.regions[i].mesh, samples, scales);
-            liveMetrics[i].build(refRes.regions[i].mesh);
+            liveMetrics[i].build(refRes.regions[i].mesh, 0.25, refReq.regions[i].targetVolume);
             liveStates[i].reset(static_cast<int>(refRes.regions[i].mesh.vertices.size()));
             liveStresses[i].tolerance = liveStressTol;
             liveStresses[i].bind(refRes.regions[i].mesh);

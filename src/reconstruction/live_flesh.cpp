@@ -9,7 +9,8 @@ namespace softvolume::detail {
 //build cotangent + biharmonic metric and conservative diagonal preconditioner
 //https://en.wikipedia.org/wiki/Preconditioner
 //https://en.wikipedia.org/wiki/Gershgorin_circle_theorem
-void LiveMetric::build(const Mesh &m, double bendScale) {
+void LiveMetric::build(const Mesh &m, double bendScale, double targetVol) {
+    (void)targetVol;
     sm = SurfaceMetric::build(m);
     const int nv = static_cast<int>(m.vertices.size());
     invDiag = Eigen::VectorXd::Ones(nv);

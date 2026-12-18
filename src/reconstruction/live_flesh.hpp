@@ -17,7 +17,7 @@ struct LiveMetric {
     std::vector<unsigned char> dirtyVerts;
     std::vector<std::vector<int>> vertFaces;
 
-    void build(const Mesh &m, double bendScale = 0.25);
+    void build(const Mesh &m, double bendScale = 0.25, double targetVol = 0.0);
     void begin();
     void markDirty(int v);
     void assemble(const Mesh &m);
