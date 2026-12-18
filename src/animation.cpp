@@ -177,6 +177,7 @@ struct PoseSolver::Impl {
     std::vector<detail::LiveMetric> liveMetrics;
     std::vector<detail::LiveState> liveStates;
     std::vector<detail::LiveStress> liveStresses;
+    std::vector<std::vector<Vec3>> prevLiveOffsets;
     double liveStressTol = 0.05;
 
     static std::vector<Vec3> allPosePoints(const Region &reg) {
@@ -235,6 +236,7 @@ struct PoseSolver::Impl {
         liveMetrics.resize(refRes.regions.size());
         liveStates.resize(refRes.regions.size());
         liveStresses.resize(refRes.regions.size());
+        prevLiveOffsets.assign(refRes.regions.size(), {});
         for (size_t i = 0; i < refRes.regions.size() && i < refReq.regions.size(); ++i) {
             std::vector<double> scales;
             auto samples = collectSamples(refReq.regions[i], &scales);
@@ -287,6 +289,7 @@ void PoseSolver::reset() {
     impl->liveMetrics.clear();
     impl->liveStates.clear();
     impl->liveStresses.clear();
+    impl->prevLiveOffsets.clear();
 }
 
 void PoseSolver::setLiveStressTolerance(double tol) {
@@ -357,6 +360,7 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                     auto curPts = impl->collectSamples(grouped.regions[i]);
                     Mesh carried = isLive ? impl->motions[i].moveLive(impl->refRes.regions[i].mesh, curPts) : impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
                     if (isLive) {
+                        std::vector<Vec3> carriedVerts = carried.vertices;
                         solved = std::move(carried);
                         //measure joint strain on the carried pose before surface clipping so static bone padding never wakes resting limbs
                         impl->liveStresses[i].evaluate(solved);
@@ -390,6 +394,26 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                         }
                         detail::advanceLive(solved, impl->liveMetrics[i], contacts, grouped.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
                         detail::finishSurface(solved, impl->refRes.regions[i].mesh.normals, &impl->liveStates[i]);
+                        //smooth non rigid live residual over adjacent frames while resetting automatically on timeline scrubs
+                        if (i < impl->prevLiveOffsets.size() && impl->prevLiveOffsets[i].size() == solved.vertices.size() && solved.vertices.size() == carriedVerts.size()) {
+                            double maxJump = 0.0;
+                            for (size_t vi = 0; vi < solved.vertices.size(); ++vi) {
+                                Vec3 curOff = solved.vertices[vi] - carriedVerts[vi];
+                                maxJump = std::max(maxJump, (curOff - impl->prevLiveOffsets[i][vi]).norm());
+                            }
+                            if (maxJump < 0.04) {
+                                for (size_t vi = 0; vi < solved.vertices.size(); ++vi) {
+                                    Vec3 curOff = solved.vertices[vi] - carriedVerts[vi];
+                                    Vec3 dampOff = 0.65 * curOff + 0.35 * impl->prevLiveOffsets[i][vi];
+                                    solved.vertices[vi] = carriedVerts[vi] + dampOff;
+                                }
+                                detail::clipSurfaceToBones(solved, grouped.regions[i], grouped.settings.cellSize * 0.1, &impl->boundContacts[i].boneBvhs);
+                            }
+                        }
+                        if (i < impl->prevLiveOffsets.size() && solved.vertices.size() == carriedVerts.size()) {
+                            impl->prevLiveOffsets[i].resize(solved.vertices.size());
+                            for (size_t vi = 0; vi < solved.vertices.size(); ++vi) impl->prevLiveOffsets[i][vi] = solved.vertices[vi] - carriedVerts[vi];
+                        }
                     } else {
                         if (isAdaptive) detail::clipSurfaceToBones(carried, grouped.regions[i], grouped.settings.cellSize * 0.15, &impl->boundContacts[i].boneBvhs);
                         solved = detail::solveVolumeShell(grouped.regions[i], carried, grouped.regions[i].targetVolume, budget, {}, false, 0.0, grouped.settings.volume, grouped.settings.stressReference);
