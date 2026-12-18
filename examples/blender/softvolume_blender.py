@@ -77,6 +77,13 @@ _dll = None
 _api = None
 _solver = None
 _loaded_path = ""
+_anim_hist = {"frame": None, "bones": None, "meshes": {}}
+
+
+def clear_anim_history():
+    _anim_hist["frame"] = None
+    _anim_hist["bones"] = None
+    _anim_hist["meshes"].clear()
 
 
 def default_dll_path():
@@ -145,6 +152,7 @@ def destroy_solver():
     if _api is not None and _solver:
         _api.destroy(_solver)
     _solver = None
+    clear_anim_history()
 
 
 #convert an evaluated blender mesh object in world space into ctypes SoftVolumeVec3 and SoftVolumeFace arrays
