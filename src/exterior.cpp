@@ -198,9 +198,12 @@ double liftSample(const Vec3 &p, const Vec3 &n, const std::vector<detail::Surfac
         const auto &bvh = obsBvhs[i];
         detail::ContactHit hit = bvh.queryContact(p);
         double pen = clearance - hit.signedDist;
-        if (pen > 0.0 && (hit.signedDist < 0.0 || n.dot(hit.normal) > 0.15)) {
-            double proj = (hit.pt + clearance * hit.normal - p).dot(n);
-            if (proj > 0.0) need = std::max(need, std::max(pen, proj));
+        if (pen > 0.0) {
+            double alignW = (hit.signedDist < 0.0) ? 1.0 : std::clamp((n.dot(hit.normal) - 0.10) / 0.25, 0.0, 1.0);
+            if (alignW > 0.0) {
+                double proj = (hit.pt + clearance * hit.normal - p).dot(n);
+                if (proj > 0.0) need = std::max(need, alignW * std::max(pen, proj));
+            }
         }
     }
     return need;
@@ -424,12 +427,12 @@ Mesh liftSheet(Id regionId, const Mesh &baseFlesh, const std::vector<Mesh> &obst
     if (nv >= 256) {
         detail::parallelFor(nv, [&](int i) {
             double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, activeBoxes, clearance);
-            ws.lift[i] = std::max(ws.lift[i], need);
+            ws.lift[i] = ws.lift[i] > 0.0 ? (0.65 * need + 0.35 * ws.lift[i]) : need;
         });
     } else {
         for (int i = 0; i < nv; ++i) {
             double need = liftSample(skin.vertices[i], skin.normals[i], activeBvhs, activeBoxes, clearance);
-            ws.lift[i] = std::max(ws.lift[i], need);
+            ws.lift[i] = ws.lift[i] > 0.0 ? (0.65 * need + 0.35 * ws.lift[i]) : need;
         }
     }
     spreadLift(skin, ws.lift, 4);
@@ -531,8 +534,10 @@ SkinResult visualSkin(const SkinRequest &req) {
             bool moved = false;
             for (size_t i = 0; i < lifted.vertices.size(); ++i) {
                 for (const auto &part : byObstacle) extra[i] = std::max(extra[i], part[i]);
-                if (extra[i] > 0.0) moved = true;
+                if (hist.prevExtra.size() == extra.size()) extra[i] = 0.65 * extra[i] + 0.35 * hist.prevExtra[i];
+                if (extra[i] > 1e-6) moved = true;
             }
+            hist.prevExtra = extra;
             if (moved) {
                 //smooth local obstacle contact pokes across surrounding faces before displacing normals
                 spreadLift(lifted, extra, 4);
