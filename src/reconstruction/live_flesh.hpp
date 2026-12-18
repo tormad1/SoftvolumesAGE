@@ -39,6 +39,7 @@ struct LiveStress {
     std::vector<double> restEdgeLen;
     std::vector<std::pair<int, int>> edges;
     std::vector<unsigned char> active;
+    std::vector<double> activity;
     double tolerance = 0.05;
 
     void bind(const Mesh &restMesh);

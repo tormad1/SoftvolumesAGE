@@ -95,6 +95,7 @@ void LiveStress::bind(const Mesh &restMesh) {
     edges.clear();
     restEdgeLen.clear();
     active.assign(restMesh.vertices.size(), 1);
+    activity.assign(restMesh.vertices.size(), 1.0);
     for (const auto &f : restMesh.faces) {
         for (int k = 0; k < 3; ++k) {
             int a = f[k];
@@ -110,19 +111,28 @@ void LiveStress::bind(const Mesh &restMesh) {
 int LiveStress::evaluate(const Mesh &curMesh) {
     const int nv = static_cast<int>(curMesh.vertices.size());
     if (active.size() != static_cast<size_t>(nv)) active.assign(nv, 1);
+    if (activity.size() != static_cast<size_t>(nv)) activity.assign(nv, 1.0);
     if (tolerance <= 0.0) {
         std::fill(active.begin(), active.end(), 1);
+        std::fill(activity.begin(), activity.end(), 1.0);
         return nv;
     }
     std::fill(active.begin(), active.end(), 0);
+    std::fill(activity.begin(), activity.end(), 0.0);
+    double loTol = 0.4 * tolerance;
+    double span = std::max(1.0 * tolerance, 1e-6);
     for (size_t e = 0; e < edges.size(); ++e) {
         int a = edges[e].first;
         int b = edges[e].second;
         double curLen = (curMesh.vertices[a] - curMesh.vertices[b]).norm();
         double strain = std::abs(curLen - restEdgeLen[e]) / restEdgeLen[e];
-        if (strain > tolerance) {
+        //smoothly ramp activity instead of binary threshold switching across frames
+        if (strain > loTol) {
+            double w = std::clamp((strain - loTol) / span, 0.0, 1.0);
             active[a] = 1;
             active[b] = 1;
+            activity[a] = std::max(activity[a], w);
+            activity[b] = std::max(activity[b], w);
         }
     }
     int cnt = 0;
@@ -145,7 +155,8 @@ void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> 
 
     LiveState localState;
     LiveState &st = state ? *state : localState;
-    if (st.vel.rows() != nv || st.vel.cols() != 3) st.reset(nv);
+    //always start each carried frame with zero nesterov velocity so stale momentum never ping pongs frames
+    st.reset(nv);
 
     Eigen::MatrixXd X(nv, 3);
     for (int i = 0; i < nv; ++i) X.row(i) = m.vertices[i].transpose();
@@ -168,8 +179,8 @@ void advanceLive(Mesh &m, const LiveMetric &lm, const std::vector<ShellContact> 
 
         Eigen::MatrixXd nextX = Y;
         for (int i = 0; i < nv; ++i) {
-            bool act = !stress || stress->active.size() != static_cast<size_t>(nv) || stress->active[i];
-            if (!fixed[i] && act) nextX.row(i) -= (0.75 * lm.invDiag[i]) * grad.row(i);
+            double actW = (!stress || stress->activity.size() != static_cast<size_t>(nv)) ? 1.0 : stress->activity[i];
+            if (!fixed[i] && actW > 0.0) nextX.row(i) -= (0.75 * actW * lm.invDiag[i]) * grad.row(i);
         }
 
         //apply contacts
