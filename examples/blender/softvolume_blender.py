@@ -600,9 +600,20 @@ def solve_scene(scene, live_override=False, depsgraph=None):
         msg = api.error(sol)
         raise RuntimeError(f"softvolume solve failed ({rc}): {msg.decode('utf-8', 'ignore') if msg else 'unknown'}")
 
+    alpha = max(0.0, min(0.92, float(getattr(props, "temporal_smooth", 0.0))))
+    apply_smooth = bool(live_override) and alpha > 1e-4
+    bone_clouds = _sample_bone_clouds(bone_world_verts)
+    if not bool(live_override):
+        clear_anim_history()
+
+    flesh_verts = _smooth_frame_mesh("SoftVolume_Flesh", fr.flesh, bone_clouds, scene, alpha, apply_smooth)
+    skin_verts = _smooth_frame_mesh("SoftVolume_Skin", fr.skin, bone_clouds, scene, alpha, apply_smooth) if sq != SOFTVOLUME_NO_SKIN else None
+    _anim_hist["bones"] = bone_clouds
+    _anim_hist["frame"] = int(scene.frame_current)
+
     col = scene.collection
-    flesh_obj = write_blender_mesh("SoftVolume_Flesh", fr.flesh, col)
-    skin_obj = write_blender_mesh("SoftVolume_Skin", fr.skin, col) if sq != SOFTVOLUME_NO_SKIN else None
+    flesh_obj = write_blender_mesh("SoftVolume_Flesh", fr.flesh, col, flesh_verts)
+    skin_obj = write_blender_mesh("SoftVolume_Skin", fr.skin, col, skin_verts) if sq != SOFTVOLUME_NO_SKIN else None
     if props.auto_materials:
         apply_layer_material(flesh_obj, "SoftVolume_Mat_Flesh", (0.94, 0.50, 0.36, 0.50), wire=False)
         if skin_obj is not None:
@@ -626,6 +637,7 @@ try:
             self["softvolume_tightness"] = val
         scn = context.scene if context is not None else None
         if scn is not None and hasattr(scn, "softvolume_props") and scn.softvolume_props.live_update:
+            clear_anim_history()
             if _api is not None and _solver:
                 _api.reset(_solver)
             try:
@@ -669,6 +681,7 @@ try:
         surround_offset: FloatProperty(name="Surface Offset", default=0.012, min=0.0, soft_max=0.25)
         auto_materials: BoolProperty(name="Translucent Layer Materials", default=True)
         skin_wireframe: BoolProperty(name="Skin Wireframe Overlay", default=True, update=_on_skin_wire_changed)
+        temporal_smooth: FloatProperty(name="Frame Smooth", default=0.50, min=0.0, max=0.92, precision=2, description="Bone compensated temporal smoothing across animation frames")
         live_update: BoolProperty(name="Live Update", default=False, update=_on_live_toggled)
         last_status: StringProperty(name="Status", default="idle")
 
@@ -903,6 +916,7 @@ try:
         bl_idname = "softvolume.reset_solver"
         bl_label = "Reset Solver"
         def execute(self, context):
+            clear_anim_history()
             if _api is not None and _solver:
                 _api.reset(_solver)
             context.scene.softvolume_props.last_status = "reset"
@@ -976,6 +990,7 @@ try:
             col.prop(p, "skin_quality")
             col.prop(p, "auto_materials")
             col.prop(p, "skin_wireframe")
+            col.prop(p, "temporal_smooth", slider=True)
             col.prop(p, "live_update")
             lrow = sbox.row(align=True)
             scn = context.scene
