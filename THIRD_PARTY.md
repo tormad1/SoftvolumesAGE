@@ -5,5 +5,3 @@ SoftVolume uses the Eigen 3.4.0 headers from [the Eigen repository](https://gitl
 The small runtime archive includes the license texts under `licenses/eigen`. The corresponding header sources are in the source archive, SDK and linked upstream commit.
 
 See Eigen's COPYING.README and accompanying license texts for the terms covering the third-party headers. These files do not grant rights to the SoftVolume code. The toolkit includes no sandbox, third-party anatomy models, or scene data.
-
-Offline packages generated with `pack.ps1` are written to the gitignored `dist/` folder.

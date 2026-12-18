@@ -1,31 +1,50 @@
 # SoftVolume
 
-Standalone C++20 geometry library (`softvolume_core`) and Windows C ABI 1 plugin (`softvolume.dll`) reconstructing smooth volume preserving flesh shells and exterior skin wraps from posed bones, control points, and extra solids.
+Blender addon and C++ library for generating flesh and skin around bone meshes. Place points on bones to shape the flesh, couple points across joints, and add muscles between two attachments. Pose the rig and it updates live.
 
-## Layout
+![bones and muscles](examples/blender/media/arm-bones-and-muscles.png)
 
-- `include/softvolume/` — public C++ headers (`softvolume.hpp`, `animation.hpp`, `couplings.hpp`, `exterior.hpp`, `redistribution.hpp`, `solve_frame.hpp`, `support_volume.hpp`) and C ABI 1 header (`plugin.h`)
-- `src/` — core geometry, BVH, couplings, exterior skin wrap, sequence solver, and `src/reconstruction/` shell and live solvers
-- `plugin/` — C ABI 1 `softvolume.dll` wrapper (`plugin.cpp`)
-- `examples/` — minimal host integrations (`examples/blender/softvolume_blender.py` and `examples/unity/Scripts/`)
-- `third_party/eigen/` — bundled Eigen headers for offline builds
-- `docs/` — design specification and figures
+![generated skin](examples/blender/media/arm-skin.png)
 
-## Building (Windows / MSVC / Ninja)
+Same curl with two target volumes (0.0018 left, 0.0027 right):
 
-Open a Visual Studio x64 Native Tools command prompt (or launch Visual Studio via `Open-SoftVolume.cmd`) and build with the bundled Ninja preset into `build/x64-release/`:
+![arm curl volume comparison](examples/blender/media/compare-curl.gif)
 
-```cmd
-cmake --preset x64-release
-cmake --build --preset x64-release
-```
+## Install in Blender
 
-This writes `softvolume.dll`, `softvolume.lib`, and `softvolume_core.lib` to `build/x64-release/`.
+Windows x64 only for the bundled DLL.
 
-To stage an offline zip archive and SHA-256 checksums under `dist/`:
+1. Open Edit > Preferences > Add-ons.
+2. Click Install from Disk (or Install on older Blender) and pick softvolume_blender_addon.zip.
+3. Enable SoftVolume Flesh & Skin.
+4. In the 3D viewport press N and open the SoftVolume tab. It finds the bundled DLL automatically, or browse to softvolume.dll manually.
+
+## Basic usage
+
+- Select a closed mesh and click Set Bone. For rigged characters, parent mesh proxies to your armature bones and tag those.
+- Select a bone and click Auto Surround Bone (0 Tightness) to scatter points around it, or add single ones with Add Point at Cursor. Move them with G and raise Point Tightness to pull the flesh toward them.
+- To join flesh across a joint, put one point on each bone near the joint, select both, and click Couple 2 Points. Leave separate branches like fingers uncoupled so they dont merge together.
+- Select two bone meshes (or two points / pose bones) and click Create Muscle (2 Bones/Pts). Change Volume (m3) to resize it, use Add Shape Pt or Surround (4) to shape it, and Snap to Cursor to move anchors. Set Muscle is for tagging an existing closed mesh as a skin obstacle instead.
+- Click Solve Flesh & Skin. Use Bone / Muscle / Flesh / Skin / Pts to toggle layers, then turn on Live Update while posing or scrubbing.
+
+Main settings:
+- Target Volume: overall flesh volume (higher is fuller)
+- Cell Size / Skin Cell: grid resolution (smaller gives more detail but runs slower)
+- Iterations: solver step limit
+- Frame Smooth: blends live frames to reduce flicker
+
+![addon panel](examples/blender/media/softvolume-panel.png)
+
+## Build from source
+
+In a Visual Studio x64 Developer PowerShell (needs MSVC, CMake, Ninja):
 
 ```powershell
-.\pack.ps1
+cmake --preset x64-release
+cmake --build --preset x64-release
+.\examples\blender\pack_addon.ps1
 ```
 
-See [PLUGIN.md](PLUGIN.md) for the `softvolume.dll` runtime ABI contract and [docs/softvolume-design.md](docs/softvolume-design.md) for the design specification.
+This builds `build/x64-release/softvolume.dll` and packs `dist/softvolume_blender_addon.zip`.
+
+The C++20 library builds as `softvolume_core` with headers in `include/softvolume/`. DLL interface is in `PLUGIN.md` and Eigen notices are in `THIRD_PARTY.md`.
