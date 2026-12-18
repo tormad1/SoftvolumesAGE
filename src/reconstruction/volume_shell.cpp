@@ -33,10 +33,13 @@ struct SurfaceEnergy {
     PoseFactors factors;
     bool ready = false;
 
-    void init(const Mesh &m, double bendScale = 0.25) {
+    void init(const Mesh &m, double targetVol = 0.0, double bendScale = 0.25) {
         SurfaceMetric sm = SurfaceMetric::build(m);
         double h2 = sm.totalArea / std::max(1, static_cast<int>(m.faces.size()));
-        double bendW = std::max(h2 * bendScale, 1e-12);
+        double charLen = targetVol > 0.0 ? std::cbrt(targetVol) : std::sqrt(std::max(sm.totalArea, 1e-8) / 12.566370614359172);
+        //mild physical bending floor avoids 1 vertex pimples at fine cell sizes without locking the shell
+        double physLen = 0.045 * charLen;
+        double bendW = std::max(h2 * bendScale, physLen * physLen);
         base = sm.energy(1.0, bendW);
         mass = sm.mass;
     }
@@ -80,6 +83,7 @@ struct ShellCache {
     std::uint64_t key = 0;
     size_t nv = 0;
     size_t nf = 0;
+    double targetVol = 0.0;
     SurfaceEnergy energy;
     bool valid = false;
 };
@@ -346,24 +350,55 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
     }
 
     std::uint64_t key = hashShell(seed);
-    if (!gShellCache.valid || gShellCache.key != key || gShellCache.nv != seed.vertices.size() || gShellCache.nf != seed.faces.size()) {
-        gShellCache.energy.init(m);
+    if (!gShellCache.valid || gShellCache.key != key || gShellCache.nv != seed.vertices.size() || gShellCache.nf != seed.faces.size() || std::abs(gShellCache.targetVol - targetVol) > 1e-12) {
+        gShellCache.energy.init(m, targetVol);
         gShellCache.key = key;
         gShellCache.nv = seed.vertices.size();
         gShellCache.nf = seed.faces.size();
+        gShellCache.targetVol = targetVol;
         gShellCache.valid = true;
     }
     SurfaceEnergy &en = gShellCache.energy;
     //normalize lumped mass to O(1) to match dimensionless cotangent laplacian L
     double meanM = std::max(en.mass.mean(), 1e-12);
+    std::vector<std::vector<int>> vertAdj(nv);
+    for (const auto &f : m.faces) {
+        vertAdj[f[0]].push_back(f[1]);
+        vertAdj[f[0]].push_back(f[2]);
+        vertAdj[f[1]].push_back(f[0]);
+        vertAdj[f[1]].push_back(f[2]);
+        vertAdj[f[2]].push_back(f[0]);
+        vertAdj[f[2]].push_back(f[1]);
+    }
+    for (auto &nb : vertAdj) { std::sort(nb.begin(), nb.end()); nb.erase(std::unique(nb.begin(), nb.end()), nb.end()); }
+
     Eigen::VectorXd normM = en.mass / meanM;
     double prox = 3.0;
     Eigen::VectorXd extra = prox * normM;
+    auto addPointSpring = [&](Eigen::MatrixXd *rhsOut, Eigen::VectorXd *diagOut, size_t k, int vi) {
+        bool hardPin = effTight[k] >= 1.0 - 1e-6;
+        double ks = std::min(tightnessStiff(effTight[k]), 80.0);
+        if (ks <= 0.0) return;
+        if (hardPin || vertAdj[vi].empty()) {
+            double w = ks * std::max(normM[vi], 0.25);
+            if (diagOut) (*diagOut)[vi] += w;
+            if (rhsOut) rhsOut->row(vi) += w * reg.points[k].position.transpose();
+            return;
+        }
+        //spread intermediate springs smoothly across 1 ring patch to avoid single vertex pimples
+        double centerW = 0.5 * ks * std::max(normM[vi], 0.25);
+        if (diagOut) (*diagOut)[vi] += centerW;
+        if (rhsOut) rhsOut->row(vi) += centerW * reg.points[k].position.transpose();
+        double nbShare = (0.5 * ks) / static_cast<double>(vertAdj[vi].size());
+        for (int nb : vertAdj[vi]) {
+            double nw = nbShare * std::max(normM[nb], 0.25);
+            if (diagOut) (*diagOut)[nb] += nw;
+            if (rhsOut) rhsOut->row(nb) += nw * reg.points[k].position.transpose();
+        }
+    };
     for (size_t k = 0; k < reg.points.size(); ++k) {
         int vi = ptVert[k];
-        if (vi < 0) continue;
-        double ks = std::min(tightnessStiff(effTight[k]), 80.0);
-        if (ks > 0.0) extra[vi] += ks * std::max(normM[vi], 0.25);
+        if (vi >= 0) addPointSpring(nullptr, &extra, k, vi);
     }
 
     if (!en.factor(extra)) {
@@ -390,9 +425,7 @@ Mesh solveVolumeShell(const Region &reg, const Mesh &seed, double targetVol, int
         for (int i = 0; i < nv; ++i) rhs.row(i) += (prox * normM[i]) * m.vertices[i].transpose();
         for (size_t k = 0; k < reg.points.size(); ++k) {
             int vi = ptVert[k];
-            if (vi < 0) continue;
-            double ks = std::min(tightnessStiff(effTight[k]), 80.0);
-            if (ks > 0.0) rhs.row(vi) += (ks * std::max(normM[vi], 0.25)) * reg.points[k].position.transpose();
+            if (vi >= 0) addPointSpring(&rhs, nullptr, k, vi);
         }
 
         Eigen::MatrixXd sol = en.solve(rhs);
