@@ -68,9 +68,25 @@ double projectVolumeContacts(Mesh &m, const std::vector<ShellContact> &contacts,
         if (c.vert >= 0 && c.vert < nv && c.pinned) fixed[c.vert] = 1;
     }
 
+    std::vector<std::vector<int>> adj(nv);
+    std::vector<unsigned char> contactVert(nv, 0);
+    for (const auto &c : contacts) {
+        if (c.vert >= 0 && c.vert < nv) contactVert[c.vert] = 1;
+    }
+    for (const auto &f : m.faces) {
+        adj[f[0]].push_back(f[1]);
+        adj[f[0]].push_back(f[2]);
+        adj[f[1]].push_back(f[0]);
+        adj[f[1]].push_back(f[2]);
+        adj[f[2]].push_back(f[0]);
+        adj[f[2]].push_back(f[1]);
+    }
+
     double lastPressure = 0.0;
     for (int it = 0; it < iters; ++it) {
         //enforce pins and unilateral contact planes first
+        std::vector<Vec3> pushDelta(nv, Vec3::Zero());
+        bool anyPush = false;
         for (const auto &c : contacts) {
             if (c.vert < 0 || c.vert >= nv) continue;
             if (c.pinned) {
@@ -78,7 +94,31 @@ double projectVolumeContacts(Mesh &m, const std::vector<ShellContact> &contacts,
             } else {
                 //unilateral push only, never suck flesh inward past the support
                 double pen = (c.target - m.vertices[c.vert]).dot(c.normal);
-                if (pen > 0.0) m.vertices[c.vert] += pen * c.normal;
+                if (pen > 0.0) {
+                    Vec3 dp = pen * c.normal;
+                    m.vertices[c.vert] += dp;
+                    pushDelta[c.vert] += dp;
+                    anyPush = true;
+                }
+            }
+        }
+        //gently diffuse unilateral pushes to immediate non pinned neighbors so dense contacts never leave vertex needles
+        if (anyPush) {
+            for (int pass = 0; pass < 2; ++pass) {
+                std::vector<Vec3> nextDelta = pushDelta;
+                for (int i = 0; i < nv; ++i) {
+                    if (fixed[i] || adj[i].empty()) continue;
+                    Vec3 avg = Vec3::Zero();
+                    for (int nb : adj[i]) avg += pushDelta[nb];
+                    avg /= static_cast<double>(adj[i].size());
+                    Vec3 smoothed = 0.55 * pushDelta[i] + 0.45 * avg;
+                    //never pull pushed contact vertices backward past their own support offset
+                    if (!contactVert[i] || smoothed.squaredNorm() > pushDelta[i].squaredNorm()) {
+                        m.vertices[i] += smoothed - pushDelta[i];
+                        nextDelta[i] = smoothed;
+                    }
+                }
+                pushDelta.swap(nextDelta);
             }
         }
 
