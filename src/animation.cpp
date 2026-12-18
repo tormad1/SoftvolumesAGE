@@ -365,7 +365,8 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                         std::vector<detail::ShellContact> contacts;
                         for (const auto &pt : grouped.regions[i].points) {
                             bool hardPin = pt.tightness >= 1.0 - 1e-6;
-                            if (pt.tightness <= 1e-6 && !liveBvh.empty() && liveBvh.signedDistance(pt.position) <= 0.0) continue;
+                            double sd = liveBvh.empty() ? 0.0 : liveBvh.signedDistance(pt.position);
+                            if (pt.tightness <= 1e-6 && !liveBvh.empty() && sd <= 0.0) continue;
                             int best = -1;
                             double bestD2 = std::numeric_limits<double>::infinity();
                             for (int vi = 0; vi < static_cast<int>(solved.vertices.size()); ++vi) {
@@ -377,7 +378,12 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                                 if (!hardPin && !liveBvh.empty()) {
                                     detail::ClosestHit hit = liveBvh.query(pt.position);
                                     Vec3 outDir = pt.position - hit.pt;
-                                    if (outDir.norm() > 1e-9 && liveBvh.signedDistance(pt.position) > 0.0) n = outDir.normalized();
+                                    //blend contact normal smoothly across sd=0 so points near the boundary never flip 90 degrees
+                                    if (outDir.norm() > 1e-9 && sd > -0.004) {
+                                        double w = std::clamp((sd + 0.004) / 0.005, 0.0, 1.0);
+                                        Vec3 blended = (1.0 - w) * n + w * outDir.normalized();
+                                        if (blended.norm() > 1e-9) n = blended.normalized();
+                                    }
                                 }
                                 contacts.push_back({best, pt.position, n, hardPin});
                             }
