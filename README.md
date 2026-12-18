@@ -35,13 +35,5 @@ Main settings:
 
 ![addon panel](examples/blender/media/softvolume-panel.png)
 
-## Build from source
-
-```powershell
-cmake --preset x64-release
-cmake --build --preset x64-release
-.\examples\blender\pack_addon.ps1
-```
-
-This builds `build/x64-release/softvolume.dll` and packs `dist/softvolume_blender_addon.zip`.
+Arm bone meshes in arm_demo.blend are adapted (decimated/remeshed) from BodyParts3D, © The Database Center for Life Science (https://lifesciencedb.jp/bp3d/), licensed under CC BY-SA 2.1 JP (https://creativecommons.org/licenses/by-sa/2.1/jp/deed.en).
 
