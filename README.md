@@ -15,7 +15,7 @@ Same curl with two target volumes (0.0018 left, 0.0027 right):
 Windows x64 only for the bundled DLL.
 
 1. Open Edit > Preferences > Add-ons.
-2. Click Install from Disk (or Install on older Blender) and pick softvolume_blender_addon.zip.
+2. Click Install from disk
 3. Enable SoftVolume Flesh & Skin.
 4. In the 3D viewport press N and open the SoftVolume tab. It finds the bundled DLL automatically, or browse to softvolume.dll manually.
 
