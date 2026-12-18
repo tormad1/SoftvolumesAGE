@@ -200,6 +200,101 @@ def _read_blender_mesh_bounds(obj, depsgraph):
         ev.to_mesh_clear()
 
 
+def _kabsch_rigid(prev_pts, cur_pts):
+    import numpy as np
+    if len(prev_pts) < 3 or len(prev_pts) != len(cur_pts):
+        pc = prev_pts.mean(axis=0) if len(prev_pts) else np.zeros(3)
+        qc = cur_pts.mean(axis=0) if len(cur_pts) else np.zeros(3)
+        return pc, np.eye(3), qc
+    pc = prev_pts.mean(axis=0)
+    qc = cur_pts.mean(axis=0)
+    p = prev_pts - pc
+    q = cur_pts - qc
+    u, _, vt = np.linalg.svd(p.T @ q)
+    r = vt.T @ u.T
+    if np.linalg.det(r) < 0.0:
+        vt[-1, :] *= -1.0
+        r = vt.T @ u.T
+    return pc, r, qc
+
+
+def _sample_bone_clouds(bone_world_verts):
+    import numpy as np
+    clouds = []
+    for va, nverts in bone_world_verts:
+        if nverts <= 0:
+            clouds.append(np.zeros((0, 3), dtype=np.float64))
+            continue
+        arr = np.ctypeslib.as_array(va, shape=(nverts,)).view(np.float64).reshape(nverts, 3)
+        step = max(1, nverts // 48)
+        clouds.append(arr[::step].copy())
+    return clouds
+
+
+def _assign_vertex_bones(verts, bone_clouds):
+    import numpy as np
+    nv = len(verts)
+    if nv == 0 or not bone_clouds:
+        return np.zeros(nv, dtype=np.int32)
+    sample_pts = []
+    sample_bi = []
+    for bi, pts in enumerate(bone_clouds):
+        if len(pts) == 0:
+            continue
+        sample_pts.append(pts)
+        sample_bi.append(np.full(len(pts), bi, dtype=np.int32))
+    if not sample_pts:
+        return np.zeros(nv, dtype=np.int32)
+    bpts = np.vstack(sample_pts)
+    bidx = np.concatenate(sample_bi)
+    owner = np.zeros(nv, dtype=np.int32)
+    #chunked distance query keeps temporary memory tiny even on fine meshes
+    for s in range(0, nv, 1024):
+        e = min(nv, s + 1024)
+        diff = verts[s:e, None, :] - bpts[None, :, :]
+        d2 = np.einsum("nki,nki->nk", diff, diff)
+        owner[s:e] = bidx[np.argmin(d2, axis=1)]
+    return owner
+
+
+def _smooth_frame_mesh(name, surf, bone_clouds, scene, alpha, apply_smooth):
+    import numpy as np
+    nv = surf.mesh.vertex_count
+    nf = surf.mesh.face_count
+    if nv == 0 or nf == 0:
+        return None
+    cur_v = np.ctypeslib.as_array(surf.mesh.vertices, shape=(nv,)).view(np.float64).reshape(nv, 3).copy()
+    cur_frame = int(scene.frame_current)
+    prev_bones = _anim_hist["bones"]
+    prev_frame = _anim_hist["frame"]
+    frame_ok = (prev_frame is None) or (abs(cur_frame - prev_frame) <= 4)
+    if not apply_smooth or not frame_ok or prev_bones is None or len(prev_bones) != len(bone_clouds):
+        _anim_hist["meshes"][name] = {"verts": cur_v, "owner": _assign_vertex_bones(cur_v, bone_clouds)}
+        return cur_v
+
+    entry = _anim_hist["meshes"].get(name)
+    if entry is None or len(entry["verts"]) != nv:
+        _anim_hist["meshes"][name] = {"verts": cur_v, "owner": _assign_vertex_bones(cur_v, bone_clouds)}
+        return cur_v
+
+    #predict each previous vertex forward using its nearest bone's exact rigid Kabsch delta (zero limb lag)
+    nb = len(bone_clouds)
+    pc_all = np.zeros((nb, 3), dtype=np.float64)
+    qc_all = np.zeros((nb, 3), dtype=np.float64)
+    r_all = np.repeat(np.eye(3, dtype=np.float64)[None, :, :], nb, axis=0)
+    for bi in range(nb):
+        pc, r, qc = _kabsch_rigid(prev_bones[bi], bone_clouds[bi])
+        pc_all[bi] = pc
+        r_all[bi] = r
+        qc_all[bi] = qc
+
+    owner = entry["owner"]
+    pred_v = np.einsum("nij,nj->ni", r_all[owner], entry["verts"] - pc_all[owner]) + qc_all[owner]
+    out_v = (1.0 - alpha) * cur_v + alpha * pred_v
+    entry["verts"] = out_v
+    return out_v
+
+
 #create or update a blender mesh object from a SoftVolumeSurface output buffer
 def write_blender_mesh(name, surf, collection):
     import bpy
