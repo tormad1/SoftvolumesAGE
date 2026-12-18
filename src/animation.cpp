@@ -358,6 +358,8 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                     Mesh carried = isLive ? impl->motions[i].moveLive(impl->refRes.regions[i].mesh, curPts) : impl->motions[i].carry(impl->refRes.regions[i].mesh, refPts, curPts);
                     if (isLive) {
                         solved = std::move(carried);
+                        //measure joint strain on the carried pose before surface clipping so static bone padding never wakes resting limbs
+                        impl->liveStresses[i].evaluate(solved);
                         detail::clipSurfaceToBones(solved, grouped.regions[i], grouped.settings.cellSize * 0.1, &impl->boundContacts[i].boneBvhs);
                         detail::SurfaceIndex liveBvh(solved);
                         std::vector<detail::ShellContact> contacts;
@@ -380,7 +382,6 @@ PoseResult PoseSolver::solve(const ReconstructionRequest &req, PoseQuality quali
                                 contacts.push_back({best, pt.position, n, hardPin});
                             }
                         }
-                        impl->liveStresses[i].evaluate(solved);
                         detail::advanceLive(solved, impl->liveMetrics[i], contacts, grouped.regions[i].targetVolume, 6, &impl->liveStates[i], &impl->liveStresses[i]);
                         detail::finishSurface(solved, impl->refRes.regions[i].mesh.normals, &impl->liveStates[i]);
                     } else {
