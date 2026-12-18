@@ -37,8 +37,6 @@ Main settings:
 
 ## Build from source
 
-In a Visual Studio x64 Developer PowerShell (needs MSVC, CMake, Ninja):
-
 ```powershell
 cmake --preset x64-release
 cmake --build --preset x64-release
@@ -47,4 +45,3 @@ cmake --build --preset x64-release
 
 This builds `build/x64-release/softvolume.dll` and packs `dist/softvolume_blender_addon.zip`.
 
-The C++20 library builds as `softvolume_core` with headers in `include/softvolume/`. DLL interface is in `PLUGIN.md` and Eigen notices are in `THIRD_PARTY.md`.
