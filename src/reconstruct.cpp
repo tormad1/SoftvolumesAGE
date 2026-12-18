@@ -38,11 +38,141 @@ bool useBareBone(const Region &reg, Mesh &out) {
     return true;
 }
 
+//seed a smooth volume matched fusiform span across bone attachment dots without splitting branches apart
+Mesh seedDotSpan(const Region &reg, double cs) {
+    std::vector<Vec3> anchors;
+    anchors.reserve(reg.bones.size());
+    for (const auto &bn : reg.bones) {
+        if (!bn.mesh.vertices.empty()) anchors.push_back(bn.mesh.vertices.front());
+    }
+    if (anchors.size() < 2) return {};
+
+    std::vector<Vec3> spine;
+    if (anchors.size() == 2) {
+        Vec3 p0 = anchors[0];
+        Vec3 p2 = anchors[1];
+        Vec3 chord = p2 - p0;
+        double chordLen = chord.norm();
+        if (chordLen <= 1e-6) return detail::extractDotCentered(0.5 * (p0 + p2), std::max(cs * 2.0, std::cbrt((3.0 * reg.targetVolume) / (4.0 * 3.141592653589793))), cs);
+        Vec3 dir = chord / chordLen;
+        Vec3 perpAcc = Vec3::Zero();
+        double wAcc = 0.0;
+        for (const auto &pt : reg.points) {
+            if (pt.tightness <= 0.05) continue;
+            if ((pt.position - p0).norm() < cs * 1.5 || (pt.position - p2).norm() < cs * 1.5) continue;
+            double proj = std::clamp((pt.position - p0).dot(dir), 0.0, chordLen);
+            Vec3 onChord = p0 + proj * dir;
+            perpAcc += pt.tightness * (pt.position - onChord);
+            wAcc += pt.tightness;
+        }
+        //offset Bezier control smoothly with shaping pull without overshooting past pulled points
+        Vec3 p1 = 0.5 * (p0 + p2);
+        if (wAcc > 1e-9) p1 += (0.65 / wAcc) * perpAcc;
+        const int nSteps = 16;
+        spine.reserve(nSteps + 1);
+        for (int i = 0; i <= nSteps; ++i) {
+            double u = static_cast<double>(i) / nSteps;
+            double omu = 1.0 - u;
+            spine.push_back((omu * omu) * p0 + (2.0 * omu * u) * p1 + (u * u) * p2);
+        }
+    } else {
+        spine = anchors;
+    }
+
+    double totalLen = 0.0;
+    for (size_t i = 0; i + 1 < spine.size(); ++i) totalLen += (spine[i + 1] - spine[i]).norm();
+    if (totalLen <= 1e-6) return detail::extractDotCentered(spine.front(), std::max(cs * 2.0, 1e-4), cs);
+
+    double rAvg = reg.targetVolume > 0.0 ? std::sqrt(reg.targetVolume / (3.141592653589793 * totalLen)) : cs * 1.5;
+    double rMid = std::max(cs * 1.15, 1.32 * rAvg);
+    double rEnd = std::clamp(0.30 * rMid, cs * 0.75, 0.75 * rMid);
+
+    std::vector<double> spineRad(spine.size(), rEnd);
+    double accum = 0.0;
+    for (size_t i = 0; i < spine.size(); ++i) {
+        if (i > 0) accum += (spine[i] - spine[i - 1]).norm();
+        double u = std::clamp(accum / totalLen, 0.0, 1.0);
+        double lobe = std::pow(std::sin(3.141592653589793 * u), 0.85);
+        spineRad[i] = rEnd + (rMid - rEnd) * lobe;
+    }
+
+    //join pulled points back to the spine so they stay part of the same seed
+    struct CtrlCap { Vec3 a; Vec3 b; double r; };
+    std::vector<CtrlCap> caps;
+    double capRad = std::clamp(0.45 * rMid, cs * 0.75, rMid);
+    for (const auto &pt : reg.points) {
+        if (pt.tightness <= 1e-6) continue;
+        Vec3 bestS = spine.front();
+        double bestD2 = 1e30;
+        for (size_t i = 0; i + 1 < spine.size(); ++i) {
+            Vec3 ab = spine[i + 1] - spine[i];
+            double l2 = ab.squaredNorm();
+            double t = l2 > 1e-18 ? std::clamp((pt.position - spine[i]).dot(ab) / l2, 0.0, 1.0) : 0.0;
+            Vec3 cand = spine[i] + t * ab;
+            double d2 = (pt.position - cand).squaredNorm();
+            if (d2 < bestD2) { bestD2 = d2; bestS = cand; }
+        }
+        if (bestD2 > (0.35 * rMid) * (0.35 * rMid)) caps.push_back({bestS, pt.position, capRad});
+    }
+
+    Vec3 lo(1e30, 1e30, 1e30), hi(-1e30, -1e30, -1e30);
+    auto grow = [&](const Vec3 &v) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); };
+    for (const auto &s : spine) grow(s);
+    for (const auto &pt : reg.points) grow(pt.position);
+    double pad = rMid + cs * 3.0;
+    lo.array() -= pad;
+    hi.array() += pad;
+    Vec3 szD = ((hi - lo) / cs).array().ceil() + 3.0;
+    detail::requireGrid("Dot span seed", szD, cs);
+
+    Mesh bestMesh;
+    for (int phase = 0; phase < 4; ++phase) {
+        detail::Grid g;
+        g.cell = cs;
+        g.origin = lo + detail::gridPhaseOffset(phase, cs);
+        g.size = szD.cast<int>();
+        g.values.resize(static_cast<size_t>(g.size.prod()), 1.0);
+
+        detail::parallelFor(g.size.z(), [&](int z) {
+            for (int y = 0; y < g.size.y(); ++y) {
+                for (int x = 0; x < g.size.x(); ++x) {
+                    Vec3 p = g.point(x, y, z);
+                    double d = 1e30;
+                    for (size_t i = 0; i + 1 < spine.size(); ++i) {
+                        Vec3 ab = spine[i + 1] - spine[i];
+                        double l2 = ab.squaredNorm();
+                        double t = l2 > 1e-18 ? std::clamp((p - spine[i]).dot(ab) / l2, 0.0, 1.0) : 0.0;
+                        double r = spineRad[i] * (1.0 - t) + spineRad[i + 1] * t;
+                        d = std::min(d, (p - (spine[i] + t * ab)).norm() - r);
+                    }
+                    for (const auto &c : caps) d = std::min(d, detail::pointSegmentDist(p, c.a, c.b) - c.r);
+                    g.values[g.index(x, y, z)] = d;
+                }
+            }
+        });
+
+        detail::hintExterior(g, reg.facingPoints, cs * 0.75);
+        detail::fillInterior(g);
+        detail::smoothGrid(g, cs < 0.02 ? 2 : 1);
+        detail::disambiguateGrid(g, 0.0);
+        Mesh m = detail::extractSurfaceNets(g, 0.0);
+        detail::relaxMesh(m, 3, 0.3);
+        if (detail::checkMesh(m).ok) return m;
+        if (bestMesh.faces.empty()) bestMesh = std::move(m);
+    }
+    return bestMesh;
+}
+
 //build a rough bounding capsule grid around bones and points to seed surface nets
 Mesh seedFromGrid(const Region &reg, double cs, const std::vector<detail::SeamSegment> &seams = {}) {
     if (reg.bones.size() == 1 && reg.bones[0].isDot() && reg.points.empty() && !reg.bones[0].mesh.vertices.empty()) {
         double rad = reg.targetVolume > 0.0 ? std::cbrt((3.0 * reg.targetVolume) / (4.0 * 3.141592653589793)) : std::max(cs * 2.0, 1e-4);
         return detail::extractDotCentered(reg.bones[0].mesh.vertices.front(), rad, cs);
+    }
+    bool allDotSpan = !reg.modular && seams.empty() && reg.bones.size() >= 2 && std::all_of(reg.bones.begin(), reg.bones.end(), [](const Bone &b) { return b.isDot() && !b.mesh.vertices.empty(); });
+    if (allDotSpan) {
+        Mesh span = seedDotSpan(reg, cs);
+        if (!span.faces.empty()) return span;
     }
 
     Vec3 lo(1e30, 1e30, 1e30);
