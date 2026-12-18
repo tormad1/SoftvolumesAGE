@@ -5,7 +5,7 @@ Simple single file Python addon (`softvolume_blender.py`) talking directly to `s
 ## Quick setup in Blender (3.6 / 4.x / 5.x)
 
 1. Build `softvolume.dll` in Release (`cmake --preset x64-release && cmake --build --preset x64-release`), which outputs `build/x64-release/softvolume.dll`.
-2. Bundle the addon zip with `.\examples\blender\pack_addon.ps1` (writes `dist/softvolume_blender_addon.zip` containing both the Python addon and `softvolume.dll`).
+2. Bundle the addon zip with `.\examples\blender\pack_addon.ps1`. The ZIP contains the Python add-on, `softvolume.dll`, and the bundled Eigen license texts.
 3. In Blender: `Edit > Preferences > Add-ons` -> click the top right arrow `v` -> `Install from Disk...` and select `dist/softvolume_blender_addon.zip`, then enable **SoftVolume Flesh & Skin**.
 4. Press `N` in the 3D Viewport and open the **SoftVolume** tab:
    - Select any closed mesh and click **Set Bone** (or **Set Muscle** for extra solids that push outer skin without stealing flesh volume).
