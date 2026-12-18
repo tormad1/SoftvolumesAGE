@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <queue>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -318,15 +319,20 @@ struct SkinWorkspace {
         detail::SurfaceIndex bvh;
     };
 
+    struct RegionHistory {
+        std::uint64_t prevTopoHash = 0;
+        std::vector<Vec3> prevBase;
+        std::vector<double> prevLift;
+        std::vector<double> prevExtra;
+    };
+
     LiftContacts broad;
     std::vector<detail::SurfaceIndex> obsBvhs;
-    std::vector<Vec3> prevBase;
-    std::vector<double> prevLift;
+    std::unordered_map<Id, RegionHistory> historyByRegion;
     std::vector<double> lift;
     std::vector<SkinBvh> skinBvhs;
     std::vector<ObstacleGroups> obstacleGroups;
     std::vector<ExtraCheck> extraChecks;
-    std::uint64_t prevTopoHash = 0;
 
     static std::uint64_t hashTopo(const Mesh &m) {
         std::uint64_t h = 14695981039346656037ULL;
@@ -341,14 +347,17 @@ struct SkinWorkspace {
         return h;
     }
 
-    //reset history whenever base mesh topology changes
-    void syncTopology(const Mesh &base) {
+    //reset per region history whenever that region's mesh topology changes
+    RegionHistory &syncTopology(Id regionId, const Mesh &base) {
+        RegionHistory &hist = historyByRegion[regionId];
         std::uint64_t h = hashTopo(base);
-        if (h != prevTopoHash) {
-            prevBase.clear();
-            prevLift.clear();
-            prevTopoHash = h;
+        if (h != hist.prevTopoHash) {
+            hist.prevBase.clear();
+            hist.prevLift.clear();
+            hist.prevExtra.clear();
+            hist.prevTopoHash = h;
         }
+        return hist;
     }
 
     void prepareObstacles(const std::vector<Mesh> &obstacles) {
@@ -358,39 +367,40 @@ struct SkinWorkspace {
         }
     }
 
-    //carry previous frame scalar lifts forward if base topology stayed identical and moved mostly rigidly
-    void seedFromHistory(const Mesh &base) {
+    //carry previous frame scalar lifts forward per region when topology stayed identical
+    void seedFromHistory(const RegionHistory &hist, const Mesh &base) {
         lift.assign(base.vertices.size(), 0.0);
-        if (prevBase.size() == base.vertices.size() && prevLift.size() == base.vertices.size()) {
-            detail::RigidMotion rm = detail::fitRigidMotion(prevBase, base.vertices);
+        if (hist.prevBase.size() == base.vertices.size() && hist.prevLift.size() == base.vertices.size()) {
+            detail::RigidMotion rm = detail::fitRigidMotion(hist.prevBase, base.vertices);
             double maxErr = 0.0;
-            for (size_t i = 0; i < base.vertices.size(); ++i) maxErr = std::max(maxErr, (rm.apply(prevBase[i]) - base.vertices[i]).norm());
+            for (size_t i = 0; i < base.vertices.size(); ++i) maxErr = std::max(maxErr, (rm.apply(hist.prevBase[i]) - base.vertices[i]).norm());
             if (maxErr < 0.05) {
-                for (size_t i = 0; i < lift.size(); ++i) lift[i] = 0.5 * prevLift[i];
+                for (size_t i = 0; i < lift.size(); ++i) lift[i] = 0.35 * hist.prevLift[i];
             }
         }
     }
 
-    void remember(const Mesh &base) {
-        prevBase = base.vertices;
-        prevLift = lift;
+    void remember(RegionHistory &hist, const Mesh &base) {
+        hist.prevBase = base.vertices;
+        hist.prevLift = lift;
     }
 };
 
 thread_local SkinWorkspace gSkinWs;
 
 //fast visual skin prototype: lift a copy of the base flesh mesh over protruding muscles without voxel remeshing
-Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double clearance) {
+Mesh liftSheet(Id regionId, const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double clearance) {
     Mesh skin = baseFlesh;
     if (skin.vertices.empty() || obstacles.empty()) return skin;
     if (skin.normals.size() != skin.vertices.size()) detail::computeNormals(skin);
 
     auto &ws = gSkinWs;
+    auto &hist = ws.syncTopology(regionId, baseFlesh);
     ws.broad.filter(skin, obstacles, clearance);
     if (ws.broad.activeObs.empty()) return skin;
 
     ws.prepareObstacles(obstacles);
-    ws.seedFromHistory(skin);
+    ws.seedFromHistory(hist, skin);
 
     std::vector<detail::SurfaceIndex> activeBvhs;
     std::vector<Box> activeBoxes;
@@ -421,7 +431,7 @@ Mesh liftSheet(const Mesh &baseFlesh, const std::vector<Mesh> &obstacles, double
     for (size_t i = 0; i < skin.vertices.size(); ++i) skin.vertices[i] += ws.lift[i] * skin.normals[i];
     detail::relaxMesh(skin, 2, 0.2);
     detail::computeNormals(skin);
-    ws.remember(baseFlesh);
+    ws.remember(hist, baseFlesh);
     return skin;
 }
 
@@ -472,10 +482,10 @@ SkinResult visualSkin(const SkinRequest &req) {
 
     for (const auto &rr : req.flesh) {
         if (rr.mesh.faces.empty()) continue;
-        gSkinWs.syncTopology(rr.mesh);
-        Mesh lifted = liftSheet(rr.mesh, obstacles, req.clearance);
+        Mesh lifted = liftSheet(rr.id, rr.mesh, obstacles, req.clearance);
         auto &obstacleGroups = gSkinWs.obstacleGroups;
         obstacleGroups.resize(obstacles.size());
+        auto &hist = gSkinWs.historyByRegion[rr.id];
 
         //visual mode samples each local obstacle patch; Accurate mode still uses the full volume union below
         if (!obstacles.empty()) {
